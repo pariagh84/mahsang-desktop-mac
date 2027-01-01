@@ -30,7 +30,8 @@ It is not made by the MahsaNG team, and it does not include Mahsa's own servers.
 - **Skips dead servers.** After connecting, it checks that pages really load. If the server it picked is dead, it tries the next one.
 - **Shows what works.** Working servers come first, fastest at the top, with the country when it is known.
 - **Takes your own servers.** Copy a `vless://`, `vmess://`, `trojan://` or `ss://` link, or a whole subscription, and press **+**.
-- **Cleans up after itself.** Your proxy settings are put back when you disconnect or quit. After a crash, they are put back the next time you open the app.
+- **Covers the whole Mac.** Every app goes through the connection, including games and Terminal. If the connection drops, traffic waits instead of leaking out.
+- **Cleans up after itself.** Your network settings are put back when you disconnect or quit, and after a crash.
 
 ## Install
 
@@ -56,7 +57,7 @@ Turn off any other VPN, then press **M**. It turns orange when you are connected
 ## Before you rely on it
 
 - **The servers belong to strangers.** Whoever runs one can see which sites you visit, though not what you do on sites that use HTTPS. Avoid anything sensitive.
-- **Some apps are not covered.** The app sets the Mac's system proxy. Browsers and most apps use it, but some games and command-line tools ignore it.
+- **macOS asks for your password.** Covering every app needs administrator rights, so macOS asks once each time you open the app. To do without it, turn off **Cover every app on this Mac** in the **⋮** menu. Then only browsers and other apps that follow the Mac's proxy settings are covered.
 - **Free servers come and go.** If nothing connects, press **Find servers** or try again in a few minutes.
 
 The app has no ads, accounts or analytics. It contacts GitHub for server lists and routing data, the servers themselves, YouTube to test whether a server works, and Cloudflare or CacheFly when you run a speed test. Your server list stays on your Mac.
@@ -117,6 +118,7 @@ Run the tests with `go test ./...`. There is also a command-line version in `cmd
 | `internal/provider`, `internal/parser` | Downloads the public lists and reads share links |
 | `internal/tester` | Tests many servers at once and stops when enough work |
 | `internal/core` | Runs [Xray-core](https://github.com/XTLS/Xray-core), which carries the traffic |
+| `internal/fulltunnel` | Sends the traffic of every app through the connection |
 | `internal/sysproxy` | Changes the macOS proxy settings and puts them back |
 | `internal/ui` | The window, built with [Fyne](https://fyne.io) |
 

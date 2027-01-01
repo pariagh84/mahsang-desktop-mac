@@ -235,7 +235,7 @@ func TestConnectedChecksServer(t *testing.T) {
 		t.Fatalf("switching: tunnel %v, dialled %v", a.tunnel, *dialed)
 	}
 	onMainThread(func() { a.connectedTo(0, a.all[0], &core.Tunnel{}) })
-	waitFor(t, "the check", func() bool { return a.status.Text == "Working, 80 ms" })
+	waitFor(t, "the check", func() bool { return a.status.Text == "Working, 80 ms"+a.coverage() })
 	if a.title.Text != "Connected" || !strings.HasPrefix(a.clock.Text, "Germany · 0:0") {
 		t.Errorf("title %q, clock %q", a.title.Text, a.clock.Text)
 	}

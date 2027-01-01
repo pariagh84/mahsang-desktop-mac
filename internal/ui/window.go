@@ -294,11 +294,15 @@ func (a *App) menu() *fyne.Menu {
 		}
 	}
 
+	whole := item("Cover every app on this Mac", idle, a.toggleWholeMac)
+	whole.Checked = a.wholeMac()
+
 	return fyne.NewMenu("",
 		item("Add servers from clipboard", idle, a.onAddClipboard),
 		item("Test all servers again", idle && any, a.onTest),
 		item("Speed test", idle && (a.selected >= 0 || a.connected >= 0), a.onSpeedTest),
 		sources,
+		whole,
 		fyne.NewMenuItemSeparator(),
 		item("Remove failed servers", idle && any, a.onDeleteInvalid),
 		item("Delete all servers…", idle && any, a.onDeleteAll),
@@ -314,7 +318,7 @@ func (a *App) showAbout() {
 		return widget.NewHyperlink(text, u)
 	}
 	about := widget.NewLabel("This is an unofficial Mac version of MahsaNG. It uses free public servers run by strangers, not Mahsa's own, so avoid anything sensitive.\n\n" +
-		"Apps that ignore the Mac's proxy settings are not covered.")
+		"Every app on this Mac is covered, which is why macOS asks for your password. You can turn that off in the menu; then only apps that follow the Mac's proxy settings are covered.")
 	about.Wrapping = fyne.TextWrapWord
 	d := dialog.NewCustom("About MahsaNG", "Close", container.NewVBox(about,
 		link("Artwork and design: MahsaNG", "https://github.com/GFW-knocker/MahsaNG"),

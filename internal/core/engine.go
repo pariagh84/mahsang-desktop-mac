@@ -16,6 +16,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"mahsang/internal/logx"
@@ -57,6 +58,26 @@ var speedURLs = []string{
 	"http://cachefly.cachefly.net/10mb.test",
 }
 
+// outside changes a config so that its connections leave the Mac directly.
+var outside atomic.Pointer[func(cfg map[string]any)]
+
+// SetOutside is called while a tunnel covers the whole Mac: every connection to
+// a server, for the tunnel and for tests alike, then has to stay out of it. nil
+// ends this.
+func SetOutside(f func(cfg map[string]any)) {
+	if f == nil {
+		outside.Store(nil)
+		return
+	}
+	outside.Store(&f)
+}
+
+func keepOutside(cfg map[string]any) {
+	if f := outside.Load(); f != nil {
+		(*f)(cfg)
+	}
+}
+
 // proxyTransport returns an http.Transport whose connections are dialed through
 // the given xray instance, so requests made with it egress via the proxy.
 func proxyTransport(inst *xcore.Instance) *http.Transport {
@@ -91,6 +112,7 @@ func buildInstance(outboundJSON []byte, fragment bool, extra map[string]any) (*x
 		"outbounds": outbounds,
 	}
 	maps.Copy(full, extra)
+	keepOutside(full)
 	cfgBytes, err := json.Marshal(full)
 	if err != nil {
 		return nil, err
@@ -127,6 +149,7 @@ func buildFullInstance(rawConfig []byte, extra map[string]any, iface string) (*x
 		bindDirectOutbounds(cfg, iface)
 	}
 	maps.Copy(cfg, extra)
+	keepOutside(cfg)
 	cfgBytes, err := json.Marshal(cfg)
 	if err != nil {
 		return nil, err

@@ -28,6 +28,7 @@ import (
 	"fyne.io/fyne/v2/widget"
 
 	"mahsang/internal/core"
+	"mahsang/internal/fulltunnel"
 	"mahsang/internal/model"
 	"mahsang/internal/parser"
 	"mahsang/internal/provider"
@@ -90,7 +91,10 @@ type App struct {
 	dial      func(target int) // starts a connection; replaced in tests
 	// sys is set on macOS when running as a normal user: Connect then uses the
 	// system proxy instead of a TUN device, which would need root.
-	sys    *sysproxy.Manager
+	sys *sysproxy.Manager
+	// mac, set together with sys, covers apps that ignore the system proxy. It
+	// asks for the password through a helper of its own.
+	mac    *fulltunnel.Tunnel
 	task   string             // what is running ("" = nothing), shown as the title
 	cancel context.CancelFunc // stops the running task, if it can be stopped
 
@@ -121,6 +125,9 @@ func New() *App {
 		// Don't leave the system routed through a dead tunnel on exit.
 		a.restoreProxy()
 		_ = tun.Stop()
+		if a.mac != nil {
+			a.mac.Close()
+		}
 		if a.tunnel != nil {
 			a.tunnel.Close()
 		}
@@ -153,9 +160,11 @@ func (a *App) setupSystemProxy() {
 		return
 	}
 	a.sys = sysproxy.New(dir)
+	a.mac = &fulltunnel.Tunnel{Dir: dir,
+		Prompt: "MahsaNG needs your Mac's password to cover every app. It is asked once, until you quit."}
 	a.restoreProxy()
 	// Cmd+Q and logout do not always close the window first.
-	a.fyneApp.Lifecycle().SetOnStopped(a.restoreProxy)
+	a.fyneApp.Lifecycle().SetOnStopped(func() { a.restoreProxy(); a.mac.Close() })
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	go func() {
@@ -163,6 +172,7 @@ func (a *App) setupSystemProxy() {
 		if err := a.sys.Restore(); err != nil {
 			log.Printf("[sysproxy] restore failed: %v", err)
 		}
+		a.mac.Close()
 		os.Exit(0)
 	}()
 }
@@ -647,6 +657,12 @@ func (a *App) onSpeedTest() {
 
 func (a *App) disconnect() {
 	a.restoreProxy()
+	if a.mac != nil {
+		if err := a.mac.Down(); err != nil {
+			log.Printf("[connect] %v", err)
+		}
+		core.SetOutside(nil)
+	}
 	_ = tun.Stop() // restore routing before the proxy dies
 	a.tunnel.Close()
 	a.tunnel = nil
@@ -688,6 +704,7 @@ func (a *App) connectedTo(target int, c model.Config, t *core.Tunnel) {
 	a.connName, a.since = shorten(title, 20), time.Now()
 	stop := make(chan struct{})
 	a.stopClock = stop
+	a.watchMac(t)
 	go func() {
 		tick := time.NewTicker(time.Second)
 		defer tick.Stop()
@@ -702,7 +719,7 @@ func (a *App) connectedTo(target int, c model.Config, t *core.Tunnel) {
 	}()
 	a.end()
 	if c.IsServerless() {
-		a.setStatus("Opening blocked sites directly.")
+		a.setStatus("Opening blocked sites directly" + a.coverage())
 		return
 	}
 	a.setStatus("Checking the connection…")
@@ -722,7 +739,7 @@ func (a *App) connectedTo(target int, c model.Config, t *core.Tunnel) {
 			}
 			if r.Verdict == model.VerdictOK {
 				a.retries = 0
-				a.setStatus(fmt.Sprintf("Working, %d ms", r.PingMs))
+				a.setStatus(fmt.Sprintf("Working, %d ms", r.PingMs) + a.coverage())
 				return
 			}
 			if a.retries > 0 && a.task == "" {
@@ -804,32 +821,99 @@ func (a *App) connect(target int) {
 	}()
 }
 
-// connectSystemProxy starts the local proxy for c and points the macOS system
-// proxy at it. Our own connections to the server do not use the system proxy,
+const wholeMacKey = "wholeMac"
+
+func (a *App) wholeMac() bool {
+	return a.mac != nil && a.fyneApp.Preferences().BoolWithFallback(wholeMacKey, true)
+}
+
+func (a *App) coverage() string {
+	switch {
+	case a.mac == nil:
+		return "."
+	case a.wholeMac():
+		return ". Every app is covered."
+	}
+	return ". Some apps may not be covered."
+}
+
+// toggleWholeMac switches between covering every app and only setting the proxy.
+func (a *App) toggleWholeMac() {
+	a.fyneApp.Preferences().SetBool(wholeMacKey, !a.wholeMac())
+	if a.tunnel != nil {
+		a.switchTo(a.connected)
+	}
+}
+
+// watchMac ends the connection if the helper is stopped from outside, so that
+// the window never claims protection that is gone.
+func (a *App) watchMac(t *core.Tunnel) {
+	if !a.wholeMac() || a.mac.Gone() == nil {
+		return
+	}
+	gone, stop := a.mac.Gone(), a.stopClock
+	go func() {
+		select {
+		case <-stop:
+		case <-gone:
+			fyne.Do(func() {
+				if a.tunnel == t {
+					a.disconnect()
+					a.setStatus("The helper that covers every app stopped. Connect again.")
+				}
+			})
+		}
+	}()
+}
+
+// connectSystemProxy starts the local proxy for c and sends the Mac's traffic
+// to it: all of it through a.mac, or only that of apps which follow the system
+// proxy if the user prefers so. Our own connections to the server stay outside,
 // so nothing loops, and serverless configs work system-wide too.
 func (a *App) connectSystemProxy(target int, c model.Config) {
 	a.begin("Connecting", nil)
 	a.setStatus("")
+	whole := a.wholeMac()
+	if whole {
+		a.setStatus("macOS may ask for your password, to cover every app.")
+	}
 	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute) // time to type a password
+		defer cancel()
 		log.Printf("[connect] starting system-proxy tunnel for %q (protocol=%s fragment=%v)", c.Name, c.Protocol, c.Fragment)
 		var t *core.Tunnel
 		port, err := freePortPair(socksPort)
+		var way fulltunnel.Route
+		if err == nil && whole {
+			way, err = a.mac.Route()
+			if err == nil {
+				core.SetOutside(func(cfg map[string]any) { way.Bind(context.Background(), cfg) })
+			}
+		}
 		if err == nil && c.IsServerless() {
 			t, err = core.StartTunnelFull(c.RawConfig, port, "")
 		} else if err == nil {
 			t, err = core.StartTunnel(c.Outbound, port, c.Fragment)
 		}
 		if err == nil {
-			if err = a.sys.Enable(t.SocksPort, t.HTTPPort); err != nil {
+			if !whole {
+				err = a.sys.Enable(t.SocksPort, t.HTTPPort)
+			} else if err = a.mac.Up(ctx, t.SocksPort, way, nil); err == nil {
+				if err = a.mac.Covers(); err != nil {
+					_ = a.mac.Down()
+				}
+			}
+			if err != nil {
 				t.Close() // connect is all-or-nothing
 			}
 		}
 		if err != nil {
+			core.SetOutside(nil)
 			log.Printf("[connect] failed: %v", err)
 			fyne.Do(func() { a.connectFailed(err) })
 			return
 		}
-		log.Printf("[connect] system proxy active for %q", c.Name)
+		log.Printf("[connect] active for %q (whole Mac: %v)", c.Name, whole)
 		fyne.Do(func() {
 			a.connectedTo(target, c, t)
 		})
