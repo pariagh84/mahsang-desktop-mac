@@ -8,11 +8,13 @@ import (
 )
 
 // firstServer extracts the remote server host and port of an outbound. Works
-// for vmess/vless (settings.vnext) and trojan/shadowsocks (settings.servers).
+// for today's settings and for the older ones with the lists vnext and servers.
 func firstServer(outboundJSON []byte) (string, int, error) {
 	var ob struct {
 		Settings struct {
-			Vnext []struct {
+			Address string `json:"address"`
+			Port    int    `json:"port"`
+			Vnext   []struct {
 				Address string `json:"address"`
 				Port    int    `json:"port"`
 			} `json:"vnext"`
@@ -24,6 +26,9 @@ func firstServer(outboundJSON []byte) (string, int, error) {
 	}
 	if err := json.Unmarshal(outboundJSON, &ob); err != nil {
 		return "", 0, err
+	}
+	if ob.Settings.Address != "" {
+		return ob.Settings.Address, ob.Settings.Port, nil
 	}
 	if len(ob.Settings.Vnext) > 0 && ob.Settings.Vnext[0].Address != "" {
 		return ob.Settings.Vnext[0].Address, ob.Settings.Vnext[0].Port, nil

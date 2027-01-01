@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 SYS=$1 ARCH=$2 ROOT=$PWD
-ID=mahsang-desktop NAME="MahsaNG Desktop" VERSION=0.5.0 CMD=cmd/mahsang REPO=mahsang-desktop-mac FILES=0 ABOUT="Finds free servers and covers every app. Unofficial"
+ID=mahsang-desktop NAME="MahsaNG Desktop" VERSION=0.6.0 CMD=cmd/mahsang REPO=mahsang-desktop-mac FILES=0 ABOUT="Finds free servers and covers every app. Unofficial"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 mkdir -p build
 D="$T/$ID"; mkdir -p "$D/licenses"

@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"mahsang/internal/fulltunnel"
 	"mahsang/internal/logx"
 
 	xcore "github.com/xtls/xray-core/core"
@@ -112,6 +113,7 @@ func buildInstance(outboundJSON []byte, fragment bool, extra map[string]any) (*x
 		"outbounds": outbounds,
 	}
 	maps.Copy(full, extra)
+	fulltunnel.Modern(full) // old settings that the core no longer reads
 	keepOutside(full)
 	cfgBytes, err := json.Marshal(full)
 	if err != nil {
@@ -149,6 +151,7 @@ func buildFullInstance(rawConfig []byte, extra map[string]any, iface string) (*x
 		bindDirectOutbounds(cfg, iface)
 	}
 	maps.Copy(cfg, extra)
+	fulltunnel.Modern(cfg)
 	keepOutside(cfg)
 	cfgBytes, err := json.Marshal(cfg)
 	if err != nil {

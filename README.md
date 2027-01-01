@@ -29,6 +29,7 @@ It is not made by the MahsaNG team, and it does not include Mahsa's own servers.
 - **Connects in one press.** The **M** button finds servers, tests them, and connects to the fastest.
 - **Skips dead servers.** After connecting, it checks that pages really load. If the server it picked is dead, it tries the next one.
 - **Shows what works.** Working servers come first, fastest at the top, with the country when it is known.
+- **Hides the server's name from the filter.** It reads the settings that PattNG puts into links (Decoy222, split greeting, IPv6), and its sources include [Free-Configs](https://github.com/patterniha/Free-Configs), a short list made for Iran and tested often.
 - **Takes your own servers.** Copy a `vless://`, `vmess://`, `trojan://` or `ss://` link, or a whole subscription, and press **+**.
 - **Covers the whole computer.** Every app goes through the connection, including games and the terminal. If the connection drops, traffic waits instead of leaking out.
 - **Cleans up after itself.** Your network settings are put back when you disconnect or quit, and after a crash.
@@ -119,7 +120,7 @@ Run the tests with `go test ./...`. There is also a command-line version in `cmd
 |---|---|
 | `internal/provider`, `internal/parser` | Downloads the public lists and reads share links |
 | `internal/tester` | Tests many servers at once and stops when enough work |
-| `internal/core` | Runs [Xray-core](https://github.com/XTLS/Xray-core), which carries the traffic |
+| `internal/core` | Runs [Xray-core](https://github.com/patterniha/Xray-core), which carries the traffic |
 | `internal/fulltunnel` | Sends the traffic of every app through the connection |
 | `internal/sysproxy` | Changes the system's proxy settings and puts them back |
 | `internal/ui` | The window, built with [Fyne](https://fyne.io) |
@@ -131,6 +132,7 @@ Found a bug? [Open an issue](https://github.com/pariagh84/mahsang-desktop-mac/is
 - [WireGuard for Windows](https://git.zx2c4.com/wireguard-windows): the code that stops names from being looked up outside the tunnel. MIT license. The Windows version also contains [Wintun](https://www.wintun.net), unmodified.
 - [bhdrnmatin/MahsaNG_Desktop](https://github.com/bhdrnmatin/MahsaNG_Desktop) by MATOK ([@mat_bh](https://t.me/mat_bh)): the desktop app this is built on. MIT license.
 - [GFW-knocker/MahsaNG](https://github.com/GFW-knocker/MahsaNG): the original Android app, and the source of the artwork and icon. GPL-3.0.
+- [patterniha/Xray-core](https://github.com/patterniha/Xray-core): the version of Xray-core that carries the traffic, with Decoy222. MPL-2.0, unmodified.
 - The people who keep the public server lists in [`builtin.go`](internal/provider/builtin.go) up to date.
 
 This project is licensed under [GPL-3.0](LICENSE). The MIT notice for MahsaNG_Desktop is in [LICENSE-MahsaNG_Desktop.txt](LICENSE-MahsaNG_Desktop.txt).

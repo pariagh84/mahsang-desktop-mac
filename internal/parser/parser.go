@@ -10,6 +10,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -64,14 +66,10 @@ func parseVMess(link string) (model.Config, error) {
 		return model.Config{}, fmt.Errorf("vmess: unsupported transport %q", v.Net)
 	}
 	port := toInt(v.Port)
-	user := map[string]any{"id": v.ID, "alterId": toInt(v.Aid), "security": orDefault(v.Scy, "auto")}
 	ob := map[string]any{
 		"protocol": "vmess",
 		"settings": map[string]any{
-			"vnext": []any{map[string]any{
-				"address": v.Add, "port": port,
-				"users": []any{user},
-			}},
+			"address": v.Add, "port": port, "id": v.ID, "security": orDefault(v.Scy, "auto"),
 		},
 		"streamSettings": streamSettings(streamParams{
 			network: orDefault(v.Net, "tcp"), security: v.TLS,
@@ -93,18 +91,11 @@ func parseVLESS(link string) (model.Config, error) {
 	if unsupportedTransport(q.Get("type")) {
 		return model.Config{}, fmt.Errorf("vless: unsupported transport %q", q.Get("type"))
 	}
-	user := map[string]any{
-		"id":         u.User.Username(),
-		"encryption": orDefault(q.Get("encryption"), "none"),
-		"flow":       q.Get("flow"),
-	}
 	ob := map[string]any{
 		"protocol": "vless",
 		"settings": map[string]any{
-			"vnext": []any{map[string]any{
-				"address": u.Hostname(), "port": toInt(u.Port()),
-				"users": []any{user},
-			}},
+			"address": u.Hostname(), "port": toInt(u.Port()), "id": u.User.Username(),
+			"encryption": orDefault(q.Get("encryption"), "none"), "flow": q.Get("flow"),
 		},
 		"streamSettings": streamSettingsFromQuery(q),
 	}
@@ -123,10 +114,7 @@ func parseTrojan(link string) (model.Config, error) {
 	ob := map[string]any{
 		"protocol": "trojan",
 		"settings": map[string]any{
-			"servers": []any{map[string]any{
-				"address": u.Hostname(), "port": toInt(u.Port()),
-				"password": u.User.Username(),
-			}},
+			"address": u.Hostname(), "port": toInt(u.Port()), "password": u.User.Username(),
 		},
 		"streamSettings": streamSettingsFromQuery(q),
 	}
@@ -169,10 +157,7 @@ func parseShadowsocks(link string) (model.Config, error) {
 	ob := map[string]any{
 		"protocol": "shadowsocks",
 		"settings": map[string]any{
-			"servers": []any{map[string]any{
-				"address": host, "port": port,
-				"method": method, "password": password,
-			}},
+			"address": host, "port": port, "method": method, "password": password,
 		},
 		"streamSettings": map[string]any{"network": "tcp"},
 	}
@@ -184,7 +169,7 @@ func parseShadowsocks(link string) (model.Config, error) {
 type streamParams struct {
 	network, security, host, path, sni, alpn, headerType string
 	fp, pbk, sid                                         string
-	serviceName                                          string
+	serviceName, dialMode, mask, ciphers, ech            string
 }
 
 func streamSettingsFromQuery(q url.Values) map[string]any {
@@ -200,6 +185,10 @@ func streamSettingsFromQuery(q url.Values) map[string]any {
 		pbk:         q.Get("pbk"),
 		sid:         q.Get("sid"),
 		serviceName: q.Get("serviceName"),
+		dialMode:    q.Get("dialMode"),
+		mask:        q.Get("fm"),
+		ciphers:     q.Get("cs"),
+		ech:         q.Get("ech"),
 	})
 }
 
@@ -215,13 +204,8 @@ func streamSettings(p streamParams) map[string]any {
 		ss["wsSettings"] = ws
 	case "grpc":
 		ss["grpcSettings"] = map[string]any{"serviceName": p.serviceName}
-	case "http", "h2":
-		ss["network"] = "http"
-		h := map[string]any{"path": orDefault(p.path, "/")}
-		if p.host != "" {
-			h["host"] = []any{p.host}
-		}
-		ss["httpSettings"] = h
+	case "httpupgrade":
+		ss["httpupgradeSettings"] = trimEmpty(map[string]any{"path": orDefault(p.path, "/"), "host": p.host})
 	default:
 		if p.headerType == "http" {
 			ss["tcpSettings"] = map[string]any{
@@ -238,6 +222,7 @@ func streamSettings(p streamParams) map[string]any {
 		ss["security"] = "tls"
 		ss["tlsSettings"] = trimEmpty(map[string]any{
 			"serverName": p.sni, "alpn": splitAlpn(p.alpn), "fingerprint": p.fp,
+			"cipherSuites": p.ciphers, "echConfigList": p.ech,
 		})
 	case "reality":
 		ss["security"] = "reality"
@@ -245,7 +230,39 @@ func streamSettings(p streamParams) map[string]any {
 			"serverName": p.sni, "fingerprint": p.fp, "publicKey": p.pbk, "shortId": p.sid,
 		})
 	}
+	// What PattNG adds to links: how to hide the name of the server.
+	var mask map[string]any
+	if json.Unmarshal([]byte(p.mask), &mask) == nil && len(mask) > 0 {
+		ss["finalmask"] = mask
+	}
+	if p.dialMode != "" {
+		if runtime.GOOS == "darwin" {
+			p.dialMode = decoyForMac(p.dialMode)
+		}
+		ss["sockopt"] = map[string]any{"dialMode": p.dialMode}
+	}
 	return ss
+}
+
+// decoyForMac turns any kind of Decoy222 into the only one that macOS allows,
+// which carries the decoy inside the greeting.
+func decoyForMac(mode string) string {
+	rest, ok := strings.CutPrefix(mode, "Decoy222.")
+	if !ok {
+		return mode
+	}
+	for {
+		word, more, ok := strings.Cut(rest, ".")
+		_, err := strconv.Atoi(word)
+		switch {
+		case !ok || word == "hex" || word == "embed":
+			return mode
+		case err == nil, slices.Contains([]string{"auto", "strict", "transmitfile", "hello", "swap", "get", "post", "ipopt", "md5"}, word):
+			rest = more
+		default:
+			return "Decoy222.embed." + rest
+		}
+	}
 }
 
 // --- helpers ----------------------------------------------------------------
@@ -305,7 +322,7 @@ func toInt(v any) int {
 // not connect anyway; dropping them keeps the crash out of the app entirely.
 func unsupportedTransport(network string) bool {
 	switch strings.ToLower(strings.TrimSpace(network)) {
-	case "xhttp", "splithttp":
+	case "xhttp", "splithttp", "http", "h2", "quic": // the last three are gone from the core
 		return true
 	}
 	return false

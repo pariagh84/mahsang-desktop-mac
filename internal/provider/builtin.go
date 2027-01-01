@@ -25,6 +25,9 @@ var builtinSources = []struct {
 	name, url string
 	weight    int
 }{
+	// Few, tested every hour, and made for Iran: behind Cloudflare, each with the
+	// three ways that hide its name (Decoy222, a split greeting, IPv6).
+	{"Free-Configs", "https://raw.githubusercontent.com/patterniha/Free-Configs/main/configs.txt", 4},
 	// Iran-oriented, auto-tested "healthy only", carries REALITY.
 	{"Freedom-VLESS", "https://raw.githubusercontent.com/MahanKenway/Freedom-V2Ray/main/configs/vless.txt", 3},
 	{"Epodonios", "https://raw.githubusercontent.com/Epodonios/v2ray-configs/main/All_Configs_Sub.txt", 3},

@@ -3,6 +3,7 @@ package parser
 import (
 	"encoding/base64"
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -11,16 +12,10 @@ import (
 type outbound struct {
 	Protocol string `json:"protocol"`
 	Settings struct {
-		Vnext []struct {
-			Address string `json:"address"`
-			Port    int    `json:"port"`
-		} `json:"vnext"`
-		Servers []struct {
-			Address  string `json:"address"`
-			Port     int    `json:"port"`
-			Method   string `json:"method"`
-			Password string `json:"password"`
-		} `json:"servers"`
+		Address  string `json:"address"`
+		Port     int    `json:"port"`
+		Method   string `json:"method"`
+		Password string `json:"password"`
 	} `json:"settings"`
 	StreamSettings struct {
 		Network  string `json:"network"`
@@ -49,8 +44,8 @@ func TestParseVMess(t *testing.T) {
 	if name != "my server" || ob.Protocol != "vmess" {
 		t.Fatalf("got name=%q protocol=%q", name, ob.Protocol)
 	}
-	if v := ob.Settings.Vnext[0]; v.Address != "1.2.3.4" || v.Port != 443 {
-		t.Fatalf("vnext = %+v", v)
+	if v := ob.Settings; v.Address != "1.2.3.4" || v.Port != 443 {
+		t.Fatalf("server = %+v", v)
 	}
 	if ob.StreamSettings.Network != "ws" || ob.StreamSettings.Security != "tls" {
 		t.Fatalf("stream = %+v", ob.StreamSettings)
@@ -64,8 +59,8 @@ func TestParseVLESSReality(t *testing.T) {
 	if name != "Fast One" || ob.Protocol != "vless" {
 		t.Fatalf("got name=%q protocol=%q", name, ob.Protocol)
 	}
-	if v := ob.Settings.Vnext[0]; v.Address != "example.com" || v.Port != 8443 {
-		t.Fatalf("vnext = %+v", v)
+	if v := ob.Settings; v.Address != "example.com" || v.Port != 8443 {
+		t.Fatalf("server = %+v", v)
 	}
 	if ob.StreamSettings.Security != "reality" {
 		t.Fatalf("security = %q, want reality", ob.StreamSettings.Security)
@@ -77,7 +72,7 @@ func TestParseTrojan(t *testing.T) {
 	if ob.Protocol != "trojan" {
 		t.Fatalf("protocol = %q", ob.Protocol)
 	}
-	if s := ob.Settings.Servers[0]; s.Address != "host.example" || s.Port != 443 || s.Password != "secret" {
+	if s := ob.Settings; s.Address != "host.example" || s.Port != 443 || s.Password != "secret" {
 		t.Fatalf("server = %+v", s)
 	}
 }
@@ -95,7 +90,7 @@ func TestParseShadowsocks(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			_, ob := mustOutbound(t, tc.link)
-			s := ob.Settings.Servers[0]
+			s := ob.Settings
 			if s.Address != tc.wantHost || s.Port != tc.wantPort {
 				t.Fatalf("server = %+v, want %s:%d", s, tc.wantHost, tc.wantPort)
 			}
@@ -128,5 +123,35 @@ func TestParseRejectsXHTTP(t *testing.T) {
 	// A normal ws config must still parse fine (guard isn't too broad).
 	if _, err := Parse("vless://uuid@example.com:443?type=ws&security=tls&host=a.com&path=%2Fx#x"); err != nil {
 		t.Errorf("ws config wrongly rejected: %v", err)
+	}
+}
+
+// TestParseMasks: the fields that PattNG adds to links reach the core.
+func TestParseMasks(t *testing.T) {
+	c, err := Parse("vless://uuid@1.2.3.4:443?type=ws&security=tls&sni=a.com&fp=unsafe&cs=TLS_AES_128_GCM_SHA256&dialMode=oob.0&fm=%7B%22tcp%22%3A%5B%7B%22type%22%3A%22fragment%22%7D%5D%7D#x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range []string{`"sockopt":{"dialMode":"oob.0"}`, `"finalmask":{"tcp":[{"type":"fragment"}]}`, `"cipherSuites":"TLS_AES_128_GCM_SHA256"`, `"fingerprint":"unsafe"`} {
+		if !strings.Contains(string(c.Outbound), w) {
+			t.Errorf("lacks %s: %s", w, c.Outbound)
+		}
+	}
+	if c, err := Parse("vless://uuid@1.2.3.4:443?type=ws&security=tls&fm=nonsense#x"); err != nil || strings.Contains(string(c.Outbound), "finalmask") {
+		t.Errorf("a damaged mask: %v %s", err, c.Outbound)
+	}
+}
+
+func TestDecoyForMac(t *testing.T) {
+	for mode, want := range map[string]string{
+		"Decoy222.auto.chatgpt.com":       "Decoy222.embed.chatgpt.com",
+		"Decoy222.strict.swap.17.a.b.com": "Decoy222.embed.a.b.com",
+		"Decoy222.chatgpt.com":            "Decoy222.embed.chatgpt.com",
+		"Decoy222.embed.chatgpt.com":      "Decoy222.embed.chatgpt.com",
+		"oob.0,0":                         "oob.0,0",
+	} {
+		if got := decoyForMac(mode); got != want {
+			t.Errorf("%s became %s", mode, got)
+		}
 	}
 }
