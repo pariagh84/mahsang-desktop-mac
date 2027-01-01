@@ -114,7 +114,7 @@ func New() *App {
 	a.fyneApp.Settings().SetTheme(newLook())
 	setIcon(a.fyneApp)
 	a.win = a.fyneApp.NewWindow("MahsaNG")
-	a.win.Resize(fyne.NewSize(480, 800))
+	a.win.Resize(fyne.NewSize(480, roomFor(800)))
 	a.dial = a.connect
 	a.win.SetContent(a.buildContent())
 	a.win.SetOnClosed(func() {
