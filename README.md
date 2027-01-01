@@ -1,141 +1,131 @@
-# MahsaNG Desktop for Mac
+<div align="center">
 
-This is a modified copy of
-[bhdrnmatin/MahsaNG_Desktop](https://github.com/bhdrnmatin/MahsaNG_Desktop)
-(v0.2.1, MIT license), packaged as a normal Mac app. All credit for the original goes
-to its author. It is unofficial and not connected to the MahsaNG team.
+<img src="docs/images/icon.png" width="128" alt="MahsaNG Desktop for Mac icon">
 
-Changes from the original:
+# MahsaNG for Mac
 
-- **New window, one button.** Press **M**: the app finds free servers, tests them and
-  connects to the fastest. If that server turns out to be dead, it tries the next one.
-  The artwork, icon and orange **M** button come from the MahsaNG Android app,
-  [GFW-knocker/MahsaNG](https://github.com/GFW-knocker/MahsaNG) (GPL-3.0).
-- **Connect works without `sudo` on macOS.** It sets the system proxy instead of
-  creating a TUN device. Your earlier proxy settings are put back on disconnect, on
-  quit, or at the next launch after a crash. Apps that ignore the system proxy are not
-  covered.
-- It picks free local ports, so it no longer fails when another proxy app is running.
-- `packaging/package.sh` builds an Apple silicon `.app` and DMG:
+**Press one button. It finds free VPN servers, tests them, and connects your Mac to the fastest one.**
 
-      bash packaging/package.sh . /tmp/build MahsaNG-Desktop.dmg
+[![Latest release](https://img.shields.io/github/v/release/pariagh84/mahsang-desktop-mac?label=release&color=f97910)](https://github.com/pariagh84/mahsang-desktop-mac/releases/latest)
+![macOS 13 or later, Apple silicon](https://img.shields.io/badge/macOS-13%2B%20Apple%20silicon-2b2b2b)
+[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-2b2b2b)](LICENSE)
 
-  Needs Go and the Xcode command line tools. `/tmp/build` can be any existing folder.
+### [Download for Mac](https://github.com/pariagh84/mahsang-desktop-mac/releases/latest)
 
-## License
+[Website](https://pariagh84.github.io/mahsang-desktop-mac/) · [راهنمای فارسی](README.fa.md)
 
-GPL-3.0 (see `LICENSE`), because of the MahsaNG artwork and design. The MahsaNG_Desktop
-code it is built on is MIT (see `LICENSE-MahsaNG_Desktop.txt`).
+<img src="docs/images/screenshot.png" width="720" alt="MahsaNG for Mac connected to a server, in light and dark mode, with a list of servers sorted by speed">
 
-The original README follows, adjusted for these changes.
+<sub>Shown with example servers.</sub>
 
----
+</div>
 
-A cross-platform desktop VPN client in Go — an independent desktop port of the
-MahsaNG Android app. It fetches free
-v2ray/xray configs from public sources, latency-tests them concurrently, and
-routes your whole system through the server you pick.
+MahsaNG is a well-known Android app for getting past internet censorship. This is an **unofficial** version for Macs with Apple silicon (M1 or later). It is free and open source, and it needs no account and no Terminal commands.
 
-Built with [Fyne](https://fyne.io) for the UI and
-[xray-core](https://github.com/XTLS/Xray-core) embedded as a library (no
-external binaries), with system-wide routing via
-[tun2socks](https://github.com/xjasonlyu/tun2socks).
+It is not made by the MahsaNG team, and it does not include Mahsa's own servers. It uses free servers from public lists instead.
 
-## Features
+## What it does
 
-- **M button** — finds, tests and connects to the fastest server. Press it again to
-  disconnect, or while it is working to stop. If you selected a server, it uses that one.
-- **Find servers** — downloads several public lists, removes duplicates, skips servers
-  that failed a test in the last 24 hours, and tests the rest. The test loads a real
-  page, so servers that connect but then get cut off are caught. It stops once 10 work.
-- **Server list** — working servers first, fastest at the top, with country and signal
-  bars. Click one and press **Connect** or **Switch**.
-- **+** or Cmd+V — adds servers from the clipboard: a share link, a list of links, or a
-  base64 subscription
-- **⋮ menu** — speed test, show one source only, remove failed servers, delete all
-- Supported links: `vmess://`, `vless://`, `trojan://`, `ss://`
-  (transports: tcp, ws, grpc, http/h2 — security: none, tls, reality)
+- **Connects in one press.** The **M** button finds servers, tests them, and connects to the fastest.
+- **Skips dead servers.** After connecting, it checks that pages really load. If the server it picked is dead, it tries the next one.
+- **Shows what works.** Working servers come first, fastest at the top, with the country when it is known.
+- **Takes your own servers.** Copy a `vless://`, `vmess://`, `trojan://` or `ss://` link, or a whole subscription, and press **+**.
+- **Cleans up after itself.** Your proxy settings are put back when you disconnect or quit. After a crash, they are put back the next time you open the app.
 
-## Download
+## Install
 
-Grab the latest binary for your OS from the
-[original project's Releases page](https://github.com/bhdrnmatin/MahsaNG_Desktop/releases) — no install, no dependencies:
+1. Download the `.dmg` file from the [latest release](https://github.com/pariagh84/mahsang-desktop-mac/releases/latest).
+2. Open it and drag **MahsaNG Desktop** into **Applications**.
+3. Open the app. macOS will block it the first time, because it is not notarized by Apple.
+4. Go to **System Settings > Privacy & Security**, scroll down, and click **Open Anyway**. You only do this once.
 
-| OS | Asset | Notes |
-|---|---|---|
-| Linux | `mahsang-linux-amd64.tar.gz` | run the binary |
-| Windows | `mahsang-windows-amd64.zip` | keep `wintun.dll` next to the exe |
-| macOS | `mahsang-macos-arm64.tar.gz` | Apple Silicon; first launch: right-click → Open (unsigned) |
+Each release lists a SHA-256 checksum, so you can check that your download is intact.
 
-Everything works unprivileged **except Connect**, which creates a TUN device
-and edits the routing table:
+## Use
 
-- Linux: `sudo ./mahsang`
-- macOS: not needed in this version, which uses the system proxy. Running it with
-  `sudo` still uses a TUN device, as in the original.
-- Windows: right-click → *Run as administrator*
+Turn off any other VPN, then press **M**. It turns orange when you are connected. Press it again to disconnect.
 
-## Usage
+| To do this | Do this |
+|---|---|
+| Use a specific server | Click it, then press **Connect** or **Switch** |
+| Get new servers | Press **Find servers** |
+| Add your own server | Copy its link, then press **+** or Cmd+V |
+| Stop a search | Press **M** or **Stop** |
+| Run a speed test, or delete servers | Open the **⋮** menu |
 
-Press **M**. It turns orange when you are connected. Press it again to go back to your
-normal connection.
+## Before you rely on it
+
+- **The servers belong to strangers.** Whoever runs one can see which sites you visit, though not what you do on sites that use HTTPS. Avoid anything sensitive.
+- **Some apps are not covered.** The app sets the Mac's system proxy. Browsers and most apps use it, but some games and command-line tools ignore it.
+- **Free servers come and go.** If nothing connects, press **Find servers** or try again in a few minutes.
+
+The app has no ads, accounts or analytics. It contacts GitHub for server lists and routing data, the servers themselves, YouTube to test whether a server works, and Cloudflare or CacheFly when you run a speed test. Your server list stays on your Mac.
+
+## Questions
+
+<details>
+<summary><b>Is there an official MahsaNG for Mac?</b></summary>
+
+The official app is for Android: [GFW-knocker/MahsaNG](https://github.com/GFW-knocker/MahsaNG). This project is an independent Mac version built on [MahsaNG_Desktop](https://github.com/bhdrnmatin/MahsaNG_Desktop).
+</details>
+
+<details>
+<summary><b>macOS says the app can't be opened. Is something wrong?</b></summary>
+
+No. macOS shows this for any app that is not notarized by Apple, which needs a paid developer account. Follow steps 3 and 4 under [Install](#install).
+</details>
+
+<details>
+<summary><b>It says "Connected", but a page does not load.</b></summary>
+
+Look at the line under "Connected". If it says the server isn't answering, pick another one and press **Switch**. Also check that no other VPN is running.
+</details>
+
+<details>
+<summary><b>What does "Direct, without a server" mean?</b></summary>
+
+These entries come from the [Serverless-for-Iran](https://github.com/patterniha/Serverless-for-Iran) project. They open some blocked sites by disguising the connection, without any server. They do not hide your IP address.
+</details>
+
+<details>
+<summary><b>Does it work on Intel Macs, Windows or Linux?</b></summary>
+
+The download here is only for Apple silicon Macs. For Windows and Linux, see [MahsaNG_Desktop](https://github.com/bhdrnmatin/MahsaNG_Desktop).
+</details>
+
+<details>
+<summary><b>How do I remove it?</b></summary>
+
+Disconnect, quit, and move the app to the Trash. To delete its saved servers too, remove `~/Library/Application Support/mahsang`.
+</details>
 
 ## Build from source
 
-Requires Go (see `go.mod` for the version) and a C compiler (Fyne uses cgo).
+You need [Go](https://go.dev/dl/) and the Xcode command line tools.
 
 ```bash
-# Linux build deps for Fyne
-sudo apt install gcc libgl1-mesa-dev xorg-dev
-
-go build ./cmd/mahsang     # GUI
-go build ./cmd/mahsang-cli # headless CLI
+git clone https://github.com/pariagh84/mahsang-desktop-mac.git
+cd mahsang-desktop-mac
+mkdir -p /tmp/build
+bash packaging/package.sh "$PWD" /tmp/build "$PWD/MahsaNG-Desktop.dmg"
 ```
 
-On Windows use a MinGW-w64 gcc (e.g. MSYS2); on macOS install the Xcode
-command-line tools.
+Run the tests with `go test ./...`. There is also a command-line version in `cmd/mahsang-cli`.
 
-### CLI
+| Folder | What it does |
+|---|---|
+| `internal/provider`, `internal/parser` | Downloads the public lists and reads share links |
+| `internal/tester` | Tests many servers at once and stops when enough work |
+| `internal/core` | Runs [Xray-core](https://github.com/XTLS/Xray-core), which carries the traffic |
+| `internal/sysproxy` | Changes the macOS proxy settings and puts them back |
+| `internal/ui` | The window, built with [Fyne](https://fyne.io) |
 
-`mahsang-cli` exercises the same engine without a GUI:
+Found a bug? [Open an issue](https://github.com/pariagh84/mahsang-desktop-mac/issues). Leave out server links and anything else private.
 
-```
-mahsang-cli get               # fetch from built-in providers, list configs
-mahsang-cli test <subURL|->   # fetch a subscription URL, ping all, sorted
-mahsang-cli ping <share-link> # measure one link
-mahsang-cli connect <link>    # local SOCKS tunnel + egress IP check
-mahsang-cli speed <link>      # download throughput through one link
-```
+## Credits and license
 
-## How it works
+- [bhdrnmatin/MahsaNG_Desktop](https://github.com/bhdrnmatin/MahsaNG_Desktop) by MATOK ([@mat_bh](https://t.me/mat_bh)): the desktop app this is built on. MIT license.
+- [GFW-knocker/MahsaNG](https://github.com/GFW-knocker/MahsaNG): the original Android app, and the source of the artwork and icon. GPL-3.0.
+- The people who keep the public server lists in [`builtin.go`](internal/provider/builtin.go) up to date.
 
-```
-provider  →  parser  →  tester  →  core (xray-core)  →  tun (tun2socks)
-fetch links  link →      16-worker   SOCKS/HTTP proxy +   TUN device +
-from sources  outbound    ping pool   latency/speed probe   route override
-              JSON
-```
-
-- Config sources implement a small `Provider` interface, so adding a new feed
-  is one constructor call (see `internal/provider/builtin.go`)
-- Connect excludes the VPN server's own IP from the TUN routes to avoid a
-  routing loop, and restores the routing table on disconnect/exit
-
-> **Note on the original Mahsa feed:** mahsaserver.com delivers configs over a
-> closed, authenticated protocol that is deliberately unpublished, so this
-> port ships public aggregators instead. If that protocol ever becomes
-> legitimately available, it slots in as just another `Provider`.
-
-## Known limitations
-
-- On Linux and Windows, Connect requires the whole app to run elevated (privilege
-  separation is planned)
-- DNS requests to a LAN resolver (e.g. your router) bypass the tunnel —
-  use a public DNS while connected
-- Windows and macOS TUN routing is new and less battle-tested than Linux —
-  issue reports welcome
-- Free public configs come and go; expect to press **Find servers** again
-
-## Credits
-
-Powered by **MATOK** — Telegram [@mat_bh](https://t.me/mat_bh)
+This project is licensed under [GPL-3.0](LICENSE). The MIT notice for MahsaNG_Desktop is in [LICENSE-MahsaNG_Desktop.txt](LICENSE-MahsaNG_Desktop.txt).
