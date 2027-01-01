@@ -1,4 +1,4 @@
-// Command mahsang is the MahsaNG desktop GUI (Windows/Linux), built on Fyne.
+// Command mahsang is the MahsaNG desktop GUI, built on Fyne.
 package main
 
 import (
@@ -14,5 +14,5 @@ func main() {
 		os.Exit(fulltunnel.Helper(os.Args[2:]))
 	}
 	logx.Setup()
-	ui.New().Run()
+	ui.Start()
 }

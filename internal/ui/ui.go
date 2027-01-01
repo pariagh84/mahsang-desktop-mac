@@ -16,7 +16,6 @@ import (
 	"net"
 	"os"
 	"os/signal"
-	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -89,8 +88,8 @@ type App struct {
 	stopClock chan struct{}
 	retries   int              // how many more servers to try if this one is dead
 	dial      func(target int) // starts a connection; replaced in tests
-	// sys is set on macOS when running as a normal user: Connect then uses the
-	// system proxy instead of a TUN device, which would need root.
+	// sys is set unless the Mac app runs as root: Connect then needs no admin
+	// rights of its own. Only the Mac uses it to set the system proxy.
 	sys *sysproxy.Manager
 	// mac, set together with sys, covers apps that ignore the system proxy. It
 	// asks for the password through a helper of its own.
@@ -151,7 +150,7 @@ func New() *App {
 // setupSystemProxy selects system-proxy mode where it applies and undoes any
 // proxy settings left behind by a session that did not exit cleanly.
 func (a *App) setupSystemProxy() {
-	if runtime.GOOS != "darwin" || tun.Elevated() {
+	if onMac && tun.Elevated() {
 		return
 	}
 	dir, err := store.Dir()
@@ -191,6 +190,25 @@ func (a *App) restoreProxy() {
 
 // Run shows the window and blocks until it closes.
 func (a *App) Run() { a.win.ShowAndRun() }
+
+// Start opens the app, or the window of the one that already runs.
+func Start() {
+	var a *App
+	ready := make(chan struct{})
+	if dir, err := store.Dir(); err == nil {
+		first, stop := single(dir, nil, func([]string) {
+			<-ready
+			fyne.Do(func() { a.win.Show(); a.win.RequestFocus() })
+		})
+		if !first {
+			return
+		}
+		defer stop()
+	}
+	a = New()
+	a.fyneApp.Lifecycle().SetOnStarted(func() { close(ready) })
+	a.Run()
+}
 
 // --- actions ----------------------------------------------------------------
 
@@ -760,7 +778,7 @@ func (a *App) connectFailed(err error) {
 	log.Printf("[connect] failed: %v", err)
 	a.end()
 	a.setStatus("Couldn't connect.")
-	dialog.ShowInformation("Couldn't connect", shorten(err.Error(), 300), a.win)
+	dialog.ShowInformation("Couldn't connect", shorten(say(err.Error()), 300), a.win)
 }
 
 // connect starts the tunnel to a server and routes the system through it: with
@@ -824,7 +842,7 @@ func (a *App) connect(target int) {
 const wholeMacKey = "wholeMac"
 
 func (a *App) wholeMac() bool {
-	return a.mac != nil && a.fyneApp.Preferences().BoolWithFallback(wholeMacKey, true)
+	return a.mac != nil && (!onMac || a.fyneApp.Preferences().BoolWithFallback(wholeMacKey, true))
 }
 
 func (a *App) coverage() string {
@@ -875,7 +893,7 @@ func (a *App) connectSystemProxy(target int, c model.Config) {
 	a.setStatus("")
 	whole := a.wholeMac()
 	if whole {
-		a.setStatus("macOS may ask for your password, to cover every app.")
+		a.setStatus(askNote())
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute) // time to type a password
