@@ -1,26 +1,22 @@
 // Package ui is the Fyne desktop front-end for the MahsaNG Go port. It renders
-// the main page (config list + GET CONFIG / TEST / SORT / filter / connect) and
-// wires every action to the already-verified engine in internal/core, provider,
-// tester and parser.
+// one window (the M button, the server list and a menu) and wires every action to
+// the engine in internal/core, provider, tester and parser.
 //
 // Data model: a.all is the single source of truth. a.view holds the indices
-// into a.all that are currently shown (after the provider filter), in display
-// order (re-ordered by SORT). All mutation of a.all/a.view happens on the Fyne
+// into a.all that are currently shown, best first. All mutation of a.all/a.view happens on the Fyne
 // main goroutine; background work marshals back via fyne.Do.
 package ui
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"image/color"
 	"log"
 	"net"
-	"net/url"
 	"os"
 	"os/signal"
 	"runtime"
-	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -28,10 +24,7 @@ import (
 	fyne "fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/app"
 	"fyne.io/fyne/v2/canvas"
-	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
-	"fyne.io/fyne/v2/layout"
-	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
 	"mahsang/internal/core"
@@ -70,24 +63,36 @@ type App struct {
 	all  []model.Config // master list
 	view []int          // indices into all, in display order
 
-	list    *widget.List
-	status  *widget.Label
-	connBtn *fab
-	testBtn *pressable
-	menuBtn *pressable
-	subBtn  *pressable
-	subText *canvas.Text
+	mBtn       *mButton
+	title      *canvas.Text  // one or two words: the current state
+	status     *widget.Label // one sentence of detail
+	clock      *canvas.Text  // connected server and time
+	menuBtn    *pressable
+	workTab    *pill
+	allTab     *pill
+	findBtn    *pill
+	tabs       *themed
+	list       *widget.List
+	empty      *fyne.Container
+	emptyTitle *widget.Label
+	emptyText  *widget.Label
 
+	showAll   bool   // list every server, not only the working ones
 	filter    string // provider to show; "" = all
 	selected  int    // index into all, or -1
 	connected int    // index into all of the connected config, or -1
 
-	tunnel *core.Tunnel
+	tunnel    *core.Tunnel
+	connName  string    // title of the connected server
+	since     time.Time // when it connected
+	stopClock chan struct{}
+	retries   int              // how many more servers to try if this one is dead
+	dial      func(target int) // starts a connection; replaced in tests
 	// sys is set on macOS when running as a normal user: Connect then uses the
 	// system proxy instead of a TUN device, which would need root.
 	sys    *sysproxy.Manager
-	busy   bool // a fetch/test is running
-	cancel context.CancelFunc
+	task   string             // what is running ("" = nothing), shown as the title
+	cancel context.CancelFunc // stops the running task, if it can be stopped
 
 	// failed remembers link -> last failure time; GET CONFIG skips links failed
 	// within failedTTL so known-bad configs are not re-fetched and re-tested.
@@ -105,7 +110,8 @@ func New() *App {
 	}
 	a.fyneApp.Settings().SetTheme(newLook())
 	a.win = a.fyneApp.NewWindow("MahsaNG")
-	a.win.Resize(fyne.NewSize(460, 780))
+	a.win.Resize(fyne.NewSize(480, 800))
+	a.dial = a.connect
 	a.win.SetContent(a.buildContent())
 	a.win.SetOnClosed(func() {
 		if a.cancel != nil {
@@ -126,8 +132,7 @@ func New() *App {
 	// usable immediately instead of starting empty.
 	if saved, err := store.Load(); err == nil && len(saved) > 0 {
 		a.all = saved
-		a.rebuildView()
-		a.setStatus(fmt.Sprintf("Loaded %d saved configs.", len(saved)))
+		a.showBestTab()
 	}
 	if f, err := store.LoadFailed(); err == nil {
 		a.failed = f
@@ -169,243 +174,158 @@ func (a *App) restoreProxy() {
 	}
 	if err := a.sys.Restore(); err != nil {
 		log.Printf("[sysproxy] restore failed: %v", err)
-		a.setStatus("Could not restore proxy settings. Turn them off in System Settings > Network > Details > Proxies.")
+		dialog.ShowInformation("Proxy settings not restored",
+			"Turn them off in System Settings > Network > Details > Proxies.", a.win)
 	}
 }
 
 // Run shows the window and blocks until it closes.
 func (a *App) Run() { a.win.ShowAndRun() }
 
-// --- layout -----------------------------------------------------------------
-
-func (a *App) buildContent() fyne.CanvasObject {
-	bar := func(c color.Color, content fyne.CanvasObject) fyne.CanvasObject {
-		return container.NewStack(canvas.NewRectangle(c), content)
-	}
-
-	title := canvas.NewText("MahsaNG", color.White)
-	title.TextSize = 20
-	title.TextStyle.Bold = true
-	a.menuBtn = newToolIcon(theme.MoreVerticalIcon(), a.showMenu)
-	tools := container.NewHBox(newToolIcon(theme.ContentAddIcon(), a.onAddClipboard), a.menuBtn)
-	toolbar := bar(colToolbar, container.NewBorder(nil, nil,
-		container.New(layout.NewCustomPaddedLayout(0, 0, 16, 0), container.NewCenter(title)), tools))
-
-	channel := canvas.NewText("https://t.me/mahsa_net", colStripLink)
-	channel.TextSize = 13
-	note := canvas.NewText("Unofficial Mac port", colStripText)
-	note.TextSize = 12
-	strip := bar(colStrip, container.New(layout.NewCustomPaddedLayout(8, 8, 16, 16), container.NewHBox(
-		newPressable(channel, fyne.Size{}, 0, func() { a.openURL("https://t.me/mahsa_net") }), layout.NewSpacer(), note)))
-
-	a.list = widget.NewList(a.rowCount, a.rowTemplate, a.rowUpdate)
-	a.list.HideSeparators = true
-	a.list.OnSelected = func(id widget.ListItemID) {
-		if id >= 0 && id < len(a.view) {
-			a.selected = a.view[id]
-			a.list.Refresh()
-		}
-	}
-	a.list.OnUnselected = func(widget.ListItemID) { a.selected = -1; a.list.Refresh() }
-
-	getBtn, _ := newTint("GET CONFIG", 0xF1F1FF, 0x1565C0, a.onGetConfig)
-	a.testBtn, _ = newTint("TEST", 0xFFF1F1, 0xC11E1E, a.onTest)
-	sortBtn, _ := newTint("SORT", 0xF1FFF1, 0x2F6D06, a.onSort)
-	a.subBtn, a.subText = newTint("All", 0xE1E1F1, 0x6C22A6, a.showFilter)
-	toolbox := bar(colToolbox, container.New(layout.NewCustomPaddedLayout(7, 7, 8, 8),
-		container.NewBorder(nil, nil, container.NewHBox(
-			container.New(layout.NewGridWrapLayout(fyne.NewSize(112, 36)), getBtn), a.testBtn, sortBtn), nil, a.subBtn)))
-
-	a.connBtn = newFab(a.onConnectToggle)
-	a.status = widget.NewLabel("Not connected. Press GET CONFIG to start.")
-	// Wrap long status text (e.g. the TEST result breakdown) instead of letting
-	// it dictate a wider minimum size, which would grow the window.
-	a.status.Wrapping = fyne.TextWrapWord
-	statusText := container.NewThemeOverride(container.NewVBox(layout.NewSpacer(), a.status, layout.NewSpacer()), onDark{newLook()})
-	statusBar := bar(colToolbar, container.New(layout.NewCustomPaddedLayout(8, 8, 8, 16),
-		container.NewBorder(nil, nil, nil, container.NewCenter(a.connBtn), statusText)))
-
-	flush := layout.NewCustomPaddedVBoxLayout(0)
-	return container.New(layout.NewCustomPaddedLayout(-4, -4, -4, -4), container.NewBorder(
-		container.New(flush, toolbar, strip), container.New(flush, toolbox, statusBar), nil, nil, a.list))
-}
-
-func (a *App) openURL(raw string) {
-	if u, err := url.Parse(raw); err == nil {
-		_ = a.fyneApp.OpenURL(u)
-	}
-}
-
-// popUp opens a menu just below or above the button that owns it.
-func (a *App) popUp(m *fyne.Menu, from *pressable, above bool) {
-	menu := widget.NewPopUpMenu(m, a.win.Canvas())
-	pos := fyne.CurrentApp().Driver().AbsolutePositionForObject(from)
-	pos.X = min(pos.X, a.win.Canvas().Size().Width-menu.MinSize().Width-4)
-	if above {
-		pos.Y -= menu.MinSize().Height
-	} else {
-		pos.Y += from.Size().Height
-	}
-	menu.ShowAtPosition(pos)
-}
-
-func (a *App) showMenu() {
-	a.popUp(fyne.NewMenu("",
-		fyne.NewMenuItem("Import config from clipboard", a.onAddClipboard),
-		fyne.NewMenuItem("Speed test selected", a.onSpeedTest),
-		fyne.NewMenuItemSeparator(),
-		fyne.NewMenuItem("Delete invalid configs", a.onDeleteInvalid),
-		fyne.NewMenuItem("Delete all configs", a.onDeleteAll),
-		fyne.NewMenuItemSeparator(),
-		fyne.NewMenuItem("About", a.showAbout),
-	), a.menuBtn, false)
-}
-
-// showFilter lists the sources present, like the original's subscription filter.
-func (a *App) showFilter() {
-	set := func(name string) func() {
-		return func() {
-			a.filter = name
-			a.subText.Text = name
-			if name == "" {
-				a.subText.Text = "All"
-			}
-			a.subText.Refresh()
-			a.list.UnselectAll()
-			a.rebuildView()
-		}
-	}
-	items := []*fyne.MenuItem{fyne.NewMenuItem("All", set(""))}
-	seen := map[string]bool{"": true}
-	for _, c := range a.all {
-		if !seen[c.Provider] {
-			seen[c.Provider] = true
-			items = append(items, fyne.NewMenuItem(c.Provider, set(c.Provider)))
-		}
-	}
-	a.popUp(fyne.NewMenu("", items...), a.subBtn, true)
-}
-
-func (a *App) showAbout() {
-	link := func(text, raw string) fyne.CanvasObject {
-		u, _ := url.Parse(raw)
-		return widget.NewHyperlink(text, u)
-	}
-	dialog.ShowCustom("About", "Close", container.NewVBox(
-		widget.NewLabel("Unofficial Mac version of MahsaNG.\nIt does not include Mahsa's own servers."),
-		link("Artwork and design: MahsaNG", "https://github.com/GFW-knocker/MahsaNG"),
-		link("Desktop port: MATOK", "https://github.com/bhdrnmatin/MahsaNG_Desktop"),
-		link("MATOK on Telegram: @mat_bh", "https://t.me/mat_bh"),
-	), a.win)
-}
-
-// --- list rows --------------------------------------------------------------
-
-func (a *App) rowCount() int { return len(a.view) }
-
-func (a *App) rowTemplate() fyne.CanvasObject { return newConfigRow() }
-
-func (a *App) rowUpdate(id widget.ListItemID, obj fyne.CanvasObject) {
-	if id < 0 || id >= len(a.view) {
-		return
-	}
-	gi := a.view[id]
-	if gi < 0 || gi >= len(a.all) {
-		return // view briefly out of sync with all; next Refresh fixes it
-	}
-	c := a.all[gi]
-
-	row := obj.(*configRow)
-	row.name.SetText(c.Name)
-	row.prov.Text = c.Provider
-	row.typ.Text = c.Protocol
-	if c.Fragment {
-		row.typ.Text += " ✂" // server needs TLS-ClientHello fragmentation
-	}
-	row.sub.Text = transportClass(c.Outbound)
-	if c.IsServerless() {
-		row.sub.Text = "no server needed"
-	}
-	row.ping.Text, row.ping.Color = pingLabel(c.PingMs, c.LastVerdict)
-	switch gi {
-	case a.connected:
-		row.bar.FillColor = colPing
-	case a.selected:
-		row.bar.FillColor = theme.Color(theme.ColorNamePrimary)
-	default:
-		row.bar.FillColor = color.Transparent
-	}
-	row.Refresh()
-}
-
-func pingLabel(ms int64, v model.Verdict) (string, color.Color) {
-	switch {
-	case ms == model.PingUntested:
-		return "—", color.Gray{Y: 0x88}
-	case ms == model.PingAvailable: // serverless: not probed, always available
-		return "available", colPing
-	case ms < 0: // PingFailed: show *why* it failed, not a useless -1ms
-		return verdictLabel(v)
-	case ms < 800:
-		return fmt.Sprintf("%dms", ms), colPing
-	case ms < 2000:
-		return fmt.Sprintf("%dms", ms), color.NRGBA{R: 0xf5, G: 0x9e, B: 0x0b, A: 0xff} // orange
-	default:
-		return fmt.Sprintf("%dms", ms), color.NRGBA{R: 0xef, G: 0x44, B: 0x44, A: 0xff} // red
-	}
-}
-
-// verdictLabel renders a failed probe's verdict: a short word naming the
-// censorship mechanism, coloured to set network filtering (red/orange/purple)
-// apart from a local config fault (gray).
-func verdictLabel(v model.Verdict) (string, color.Color) {
-	red := color.NRGBA{R: 0xef, G: 0x44, B: 0x44, A: 0xff}
-	switch v {
-	case model.VerdictReset:
-		return "reset", red
-	case model.VerdictTimeout:
-		return "timeout", color.NRGBA{R: 0xf5, G: 0x9e, B: 0x0b, A: 0xff} // orange
-	case model.VerdictThrottled:
-		return "throttled", color.NRGBA{R: 0xea, G: 0xb3, B: 0x08, A: 0xff} // amber
-	case model.VerdictBlockPage:
-		return "blocked", color.NRGBA{R: 0xa1, G: 0x55, B: 0xf5, A: 0xff} // purple
-	case model.VerdictProxyError:
-		return "bad cfg", color.Gray{Y: 0x99}
-	default:
-		return "fail", red
-	}
-}
-
 // --- actions ----------------------------------------------------------------
 
-func (a *App) onGetConfig() {
-	if a.busy {
+// begin marks a task as running. cancel may be nil if it cannot be stopped.
+func (a *App) begin(task string, cancel context.CancelFunc) {
+	a.task, a.cancel = task, cancel
+	a.mBtn.progress(-1)
+	a.refresh()
+}
+
+func (a *App) end() {
+	a.task, a.cancel = "", nil
+	a.refresh()
+}
+
+// onMain is the M button: it disconnects, stops the running task, connects to the
+// selected server, or finds the best one, whichever applies.
+func (a *App) onMain() {
+	switch {
+	case a.tunnel != nil:
+		a.disconnect()
+		a.setStatus("Press M to connect.")
+	case a.task != "":
+		if a.cancel != nil {
+			a.cancel()
+		}
+	case a.selected >= 0:
+		a.retries = 0
+		a.dial(a.selected)
+	default:
+		a.retries = 4
+		a.connectBest()
+	}
+}
+
+// connectBest connects to the fastest server that answers right now. Servers
+// that worked before are tried first; new ones are only fetched if none do.
+func (a *App) connectBest() {
+	a.runTest(a.testable(func(c model.Config) bool { return c.PingMs >= 0 }), 3, func(best int) {
+		if best >= 0 {
+			a.dial(best)
+			return
+		}
+		a.fetch(func(int) {
+			a.runTest(a.testable(nil), 4, func(best int) {
+				if best >= 0 {
+					a.dial(best)
+				} else if len(a.all) > 0 {
+					a.setStatus("No server answered. Try again in a few minutes.")
+				}
+			})
+		})
+	})
+}
+
+// onFind is the Find servers button, which doubles as Stop.
+func (a *App) onFind() {
+	if a.cancel != nil {
+		a.cancel()
 		return
 	}
-	a.setBusy(true)
-	a.setStatus("Fetching configs…")
-	// Remember the connected server's link so its green marker survives the
-	// list refresh if it happens to be fetched again (the tunnel keeps running
-	// regardless).
-	connectedLink := ""
-	if a.connected >= 0 {
-		connectedLink = a.all[a.connected].Link
+	if a.task != "" {
+		return
+	}
+	a.fetch(func(int) { a.onTest() })
+}
+
+// onTest tests the whole list, stopping once enough servers work.
+func (a *App) onTest() {
+	if a.task != "" {
+		return
+	}
+	a.runTest(a.testable(nil), testTargetGood, func(int) {
+		working := len(a.testable(func(c model.Config) bool { return c.PingMs >= 0 }))
+		if working == 0 {
+			a.setStatus("No server answered. Try again in a few minutes.")
+		} else {
+			a.setStatus(plural(working, "working server") + " found.")
+		}
+	})
+}
+
+// fastest returns the index of the working server with the lowest ping, or -1.
+func (a *App) fastest() int {
+	best := -1
+	for _, i := range a.testable(func(c model.Config) bool { return c.PingMs >= 0 }) {
+		if best < 0 || a.all[i].PingMs < a.all[best].PingMs {
+			best = i
+		}
+	}
+	return best
+}
+
+// testable returns the indices of the servers that match. Serverless configs are
+// left out: they are never probed, so the strict probe can't false-fail them.
+func (a *App) testable(match func(model.Config) bool) []int {
+	var idxs []int
+	for i, c := range a.all {
+		if !c.IsServerless() && (match == nil || match(c)) {
+			idxs = append(idxs, i)
+		}
+	}
+	return idxs
+}
+
+func plural(n int, noun string) string {
+	if n == 1 {
+		return "1 " + noun
+	}
+	return fmt.Sprintf("%d %ss", n, noun)
+}
+
+// fetch downloads the public lists and merges reachable servers into a.all, then
+// calls next with how many were added. next is not called if it was stopped or
+// nothing could be downloaded.
+func (a *App) fetch(next func(added int)) {
+	ctx, cancel := context.WithCancel(context.Background())
+	a.begin("Finding servers", cancel)
+	a.setStatus("Downloading free server lists…")
+	// Remember the connected server's link so its marker survives the list refresh
+	// if it happens to be fetched again (the tunnel keeps running regardless).
+	linkOf := func(i int) string {
+		if i < 0 {
+			return ""
+		}
+		return a.all[i].Link
 	}
 	go func() {
-		ctx := context.Background()
+		defer cancel()
 		// Over-fetch, then keep only TCP-reachable servers: most free configs
 		// are dead, and the cheap dial filter means the maxServers slots that
-		// get the expensive TEST ALL probe are all plausible candidates.
+		// get the expensive probe are all plausible candidates.
 		fetched := provider.Collect(ctx, a.providers, maxServers*6)
+		fyne.Do(func() { a.setStatus(fmt.Sprintf("Checking %d servers…", len(fetched))) })
+		fetched = filterAlive(ctx, fetched)
+		stopped := ctx.Err() != nil
 		fyne.Do(func() {
-			a.setStatus(fmt.Sprintf("Checking %d configs for reachability…", len(fetched)))
-		})
-		fetched = tester.FilterAlive(ctx, fetched)
-		fyne.Do(func() {
-			// Serverless configs can't go dead, so they're pinned to the top and
-			// always kept — exempt from the failed-skip and the cap. The scrape
-			// configs follow: existing working/untested ones, then newly fetched
-			// ones (deduped) up to the cap.
+			if stopped {
+				a.end()
+				a.setStatus("Stopped.")
+				return
+			}
+			// Serverless configs can't go dead, so they're always kept — exempt from
+			// the failed-skip and the cap. The scraped configs follow: existing
+			// working/untested ones, then newly fetched ones (deduped) up to the cap.
 			var serverless []model.Config
 			rest := fetched[:0:0]
 			for _, c := range fetched {
@@ -415,59 +335,45 @@ func (a *App) onGetConfig() {
 					rest = append(rest, c)
 				}
 			}
-
+			connected, selected := linkOf(a.connected), linkOf(a.selected)
 			kept := make([]model.Config, 0, len(a.all)+len(serverless))
 			seen := make(map[string]struct{})
-			for _, c := range serverless {
+			keep := func(c model.Config) bool {
 				if _, dup := seen[c.Link]; dup {
-					continue
+					return false
 				}
-				kept = append(kept, c)
 				seen[c.Link] = struct{}{}
+				kept = append(kept, c)
+				return true
+			}
+			for _, c := range serverless {
+				keep(c)
 			}
 			for _, c := range a.all {
-				if c.PingMs == model.PingFailed {
-					continue
+				if c.PingMs != model.PingFailed {
+					keep(c)
 				}
-				if _, dup := seen[c.Link]; dup {
-					continue // already pinned (a fresh serverless copy)
-				}
-				kept = append(kept, c)
-				seen[c.Link] = struct{}{}
 			}
 			added := 0
-			skipped := 0
 			for _, c := range rest {
 				if len(kept) >= maxServers {
 					break
 				}
-				if _, dup := seen[c.Link]; dup {
-					continue
+				// Skip servers that failed a test within failedTTL.
+				if !a.isFailedRecently(c.Link) && keep(c) {
+					added++
 				}
-				if a.isFailedRecently(c.Link) {
-					skipped++ // tested-failed within failedTTL; don't re-test it
-					continue
-				}
-				kept = append(kept, c)
-				seen[c.Link] = struct{}{}
-				added++
 			}
 			a.all = kept
-			a.rebuildView()
-			a.list.UnselectAll()
-			a.selected = -1
-			a.connected = indexOfLink(a.all, connectedLink)
-			a.setBusy(false)
+			a.connected, a.selected = indexOfLink(a.all, connected), indexOfLink(a.all, selected)
+			a.end()
+			a.showBestTab()
 			a.persist()
-			if len(a.all) == 0 {
-				a.setStatus("No configs returned. Check provider/network.")
-			} else {
-				skipNote := ""
-				if skipped > 0 {
-					skipNote = fmt.Sprintf(" (skipped %d recently-failed)", skipped)
-				}
-				a.setStatus(fmt.Sprintf("Added %d new, %d total%s. Press TEST.", added, len(a.all), skipNote))
+			if len(fetched) == 0 {
+				a.setStatus("Couldn't reach the server lists. Check your internet connection.")
+				return
 			}
+			next(added)
 		})
 	}()
 }
@@ -477,24 +383,19 @@ func (a *App) onGetConfig() {
 // subscription blob (handled by provider.ExtractLinks). Duplicates of configs
 // already in the list are skipped.
 func (a *App) onAddClipboard() {
-	if a.busy {
-		return // a running TEST ALL holds index snapshots into a.all
+	if a.task != "" {
+		return // a running test holds index snapshots into a.all
 	}
-	text := a.fyneApp.Clipboard().Content()
-	if strings.TrimSpace(text) == "" {
-		a.setStatus("Clipboard is empty.")
-		return
-	}
-	links := provider.ExtractLinks([]byte(text))
+	links := provider.ExtractLinks([]byte(a.fyneApp.Clipboard().Content()))
 	if len(links) == 0 {
-		a.setStatus("No config links found in clipboard.")
+		a.setStatus("Copy a server link first, then press +.")
 		return
 	}
 	existing := make(map[string]struct{}, len(a.all))
 	for _, c := range a.all {
 		existing[c.Link] = struct{}{}
 	}
-	added := 0
+	var added []int
 	for _, l := range links {
 		if _, dup := existing[l]; dup {
 			continue
@@ -503,92 +404,108 @@ func (a *App) onAddClipboard() {
 		if err != nil {
 			continue
 		}
-		c.Provider = "Clipboard"
-		a.all = append(a.all, c)
+		c.Provider = clipboardSource
 		existing[l] = struct{}{}
-		added++
+		added = append(added, len(a.all))
+		a.all = append(a.all, c)
 	}
-	a.rebuildView()
-	if added == 0 {
-		a.setStatus("No new configs added (duplicates or unsupported).")
-	} else {
-		a.persist()
-		a.setStatus(fmt.Sprintf("Added %d config(s) from clipboard.", added))
-	}
-}
-
-func (a *App) onTest() {
-	if a.busy || len(a.view) == 0 {
+	if len(added) == 0 {
+		a.setStatus("Nothing new to add: already listed, or not supported.")
 		return
 	}
-	a.setBusy(true)
-	a.testBtn.Disable() // visual cue it's running; stops repeat clicks
-	// Serverless configs are never probed (always "available"); exclude them so
-	// the strict probe can't false-fail them and the progress count stays honest.
-	idxs := make([]int, 0, len(a.view))
-	for _, gi := range a.view {
-		if !a.all[gi].IsServerless() {
-			idxs = append(idxs, gi)
+	a.filter = ""
+	a.rebuildView()
+	a.persist()
+	a.runTest(added, 0, func(best int) {
+		if best < 0 {
+			a.showAll = true // or the new servers would be out of sight
+			a.rebuildView()
+			a.setStatus("Added " + plural(len(added), "server") + ", but none answered.")
+			return
 		}
-	}
-	a.setStatus(fmt.Sprintf("Testing… 0/%d probed", len(idxs)))
-	testConfigs := make([]model.Config, len(idxs))
-	for i, gi := range idxs {
-		testConfigs[i] = a.all[gi]
-	}
+		a.setStatus("Added " + plural(len(added), "server") + ".")
+		a.selected = best
+		a.list.Refresh()
+	})
+}
 
+// runTest probes the given servers, stopping early once want of them work (0 =
+// test them all), then calls next with the fastest that passed, or -1. next is
+// not called if the user stopped the test.
+func (a *App) runTest(idxs []int, want int, next func(best int)) {
+	if len(idxs) == 0 {
+		next(-1)
+		return
+	}
 	ctx, cancel := context.WithCancel(context.Background())
-	a.cancel = cancel
-	total := len(testConfigs)
-	done := 0
-	good := 0
-	verdicts := map[model.Verdict]int{}    // failure mix, for the final breakdown
+	a.begin("Testing servers", cancel)
+	a.setStatus("Looking for the fastest one…")
+	a.showAll = true // results arrive in the full list, best at the top
+	a.rebuildView()
+	configs := make([]model.Config, len(idxs))
+	for i, gi := range idxs {
+		configs[i] = a.all[gi]
+	}
+	done, good, best := 0, 0, -1
+	enough := false                        // stopped by us, not by the user
+	verdicts := map[model.Verdict]int{}    // failure mix, for the log
 	cdnVerdicts := map[model.Verdict]int{} // of which were CDN-frontable transports
 
 	go func() {
-		tester.TestAll(ctx, testConfigs, testTargetGood, func(r tester.Result) {
+		testAll(ctx, configs, want, func(r tester.Result) {
 			gi := idxs[r.Index]
+			stopped := ctx.Err() != nil
 			fyne.Do(func() {
-				a.all[gi].PingMs = r.PingMs
-				a.all[gi].LastVerdict = r.Verdict
-				a.all[gi].Fragment = r.Fragment
+				if stopped && r.Verdict != model.VerdictOK {
+					return // cut short by Stop, which says nothing about the server
+				}
+				c := &a.all[gi]
+				c.PingMs, c.LastVerdict, c.Fragment = r.PingMs, r.Verdict, r.Fragment
 				done++
 				verdicts[r.Verdict]++
-				if transportClass(a.all[gi].Outbound) == "CDN" {
+				if transportClass(c.Outbound) == "CDN" {
 					cdnVerdicts[r.Verdict]++
 				}
 				if r.Verdict == model.VerdictOK {
 					good++
-					delete(a.failed, a.all[gi].Link) // recovered: forget past failure
+					delete(a.failed, c.Link) // recovered: forget past failure
+					if best < 0 || r.PingMs < a.all[best].PingMs {
+						best = gi
+					}
+					if good == want {
+						enough = true
+						cancel() // don't wait for dead servers to time out
+					}
 				} else {
-					a.failed[a.all[gi].Link] = time.Now() // remember so GET CONFIG skips it
+					a.failed[c.Link] = time.Now() // remember so fetch skips it
 				}
-				// Status updates every result (cheap label); the heavier list
-				// redraw stays throttled so a big batch doesn't thrash.
-				a.setStatus(fmt.Sprintf("Testing… %d working, %d/%d probed", good, done, total))
-				if done%8 == 0 {
-					a.list.Refresh()
+				part := float32(done) / float32(len(idxs))
+				if want > 0 {
+					part = max(part, float32(good)/float32(want))
+				}
+				a.mBtn.progress(part)
+				a.setStatus(fmt.Sprintf("%d working, %d of %d tested", good, done, len(idxs)))
+				// Re-sorting is the heavier part, so a big batch does it in steps.
+				if r.Verdict == model.VerdictOK || done%8 == 0 {
+					a.rebuildView()
 				}
 			})
 		})
+		stopped := ctx.Err() != nil
+		cancel()
 		fyne.Do(func() {
-			cancel() // release the context now that all workers are done
-			a.cancel = nil
-			a.setBusy(false)
-			a.testBtn.Enable()
-			a.persist() // ping results are worth keeping across runs
+			log.Printf("[test] %d working%s (tested %d/%d), CDN: %d/%d reset, %d/%d working", good, verdictBreakdown(verdicts), done, len(idxs),
+				cdnVerdicts[model.VerdictReset], verdicts[model.VerdictReset], cdnVerdicts[model.VerdictOK], verdicts[model.VerdictOK])
+			a.end()
+			a.showBestTab()
+			a.persist() // results are worth keeping across runs
 			a.pruneFailed()
-			_ = store.SaveFailed(a.failed) // best-effort; remembers failures for GET CONFIG
-			a.list.Refresh()
-			// Show why the rest failed (reset vs timeout vs blocked), plus how
-			// many resets/working are CDN-frontable — together they point at the
-			// lever that would raise yield (CDN resets -> clean-IP scanning;
-			// direct resets -> better providers). See memory note
-			// config-testing-false-positives.
-			a.setStatus(fmt.Sprintf("Found %d working%s (probed %d/%d) — reset %d/%d CDN, working %d/%d CDN. Press SORT.",
-				good, verdictBreakdown(verdicts), done, total,
-				cdnVerdicts[model.VerdictReset], verdicts[model.VerdictReset],
-				cdnVerdicts[model.VerdictOK], verdicts[model.VerdictOK]))
+			_ = store.SaveFailed(a.failed) // best-effort
+			if stopped && !enough {
+				a.setStatus("Stopped.")
+				return
+			}
+			next(best)
 		})
 	}()
 }
@@ -639,7 +556,7 @@ func verdictBreakdown(v map[model.Verdict]int) string {
 // (PingMs == PingFailed). Untested configs are kept. The connected server's
 // green marker is preserved by re-mapping its index.
 func (a *App) onDeleteInvalid() {
-	if a.busy {
+	if a.task != "" {
 		return
 	}
 	connectedLink := ""
@@ -647,92 +564,63 @@ func (a *App) onDeleteInvalid() {
 		connectedLink = a.all[a.connected].Link
 	}
 	kept := make([]model.Config, 0, len(a.all))
-	removed := 0
 	for _, c := range a.all {
-		if c.PingMs == model.PingFailed {
-			removed++
-			continue
+		if c.PingMs != model.PingFailed {
+			kept = append(kept, c)
 		}
-		kept = append(kept, c)
 	}
+	removed := len(a.all) - len(kept)
 	a.all = kept
 	a.connected = indexOfLink(a.all, connectedLink)
 	a.selected = -1
-	a.rebuildView() // resync a.view to the new a.all BEFORE any refresh
-	a.list.UnselectAll()
+	a.rebuildView()
 	if removed == 0 {
-		a.setStatus("No invalid configs to remove (run TEST first).")
-	} else {
-		a.persist()
-		a.setStatus(fmt.Sprintf("Removed %d invalid config(s).", removed))
+		a.setStatus("No failed servers to remove.")
+		return
 	}
+	a.persist()
+	a.setStatus("Removed " + plural(removed, "failed server") + ".")
 }
 
 // onDeleteAll clears the entire list, including working configs — the only way
 // to drop ones TEST marked good. It is guarded by a confirm dialog because it
 // can't be undone. An active tunnel keeps running; Disconnect still works.
 func (a *App) onDeleteAll() {
-	if a.busy {
-		return // a running TEST ALL holds index snapshots into a.all
+	if a.task != "" || len(a.all) == 0 {
+		return // a running test holds index snapshots into a.all
 	}
-	if len(a.all) == 0 {
-		a.setStatus("Nothing to delete.")
-		return
-	}
-	dialog.ShowConfirm("Delete all configs?",
-		fmt.Sprintf("Remove all %d configs, including working ones? This can't be undone.", len(a.all)),
+	d := dialog.NewConfirm("Delete all servers?",
+		fmt.Sprintf("This removes all %d, including the working ones.\nYou can find new ones at any time.", len(a.all)),
 		func(confirmed bool) {
-			if !confirmed {
+			if !confirmed || a.task != "" {
 				return
 			}
-			a.all = nil
-			a.selected = -1
-			a.connected = -1
+			a.all, a.selected, a.connected, a.filter = nil, -1, -1, ""
 			a.rebuildView()
-			a.list.UnselectAll()
 			a.persist()
-			a.setStatus("Deleted all configs. Press GET CONFIG.")
+			a.setStatus("All servers deleted.")
 		}, a.win)
-}
-
-func (a *App) onSort() {
-	if a.busy {
-		return
-	}
-	sort.SliceStable(a.view, func(i, j int) bool {
-		ai, bi := a.all[a.view[i]].PingMs, a.all[a.view[j]].PingMs
-		if ai < 0 {
-			return false
-		}
-		if bi < 0 {
-			return true
-		}
-		return ai < bi
-	})
-	a.list.UnselectAll()
-	a.selected = -1
-	a.list.Refresh()
-	a.setStatus("Sorted by ping (fastest first).")
+	d.SetConfirmText("Delete")
+	d.SetDismissText("Cancel")
+	d.Show()
 }
 
 // onSpeedTest measures download throughput through the selected config (or the
 // connected one if nothing is selected) — a single-server check, not the whole
 // list. Result is shown in the status line.
 func (a *App) onSpeedTest() {
-	if a.busy {
-		return
-	}
 	target := a.selected
 	if target < 0 {
 		target = a.connected
 	}
-	if target < 0 {
-		a.setStatus("Select a config first, then Speed Test.")
+	if a.task != "" || target < 0 {
 		return
 	}
 	c := a.all[target]
-	a.setBusy(true)
-	a.setStatus("Speed testing " + c.Name + " …")
+	_, title, _ := describe(c)
+	title = shorten(title, 24)
+	a.begin("Testing speed", nil)
+	a.setStatus("Downloading through " + title + "…")
 	go func() {
 		var (
 			mbps float64
@@ -745,40 +633,125 @@ func (a *App) onSpeedTest() {
 			mbps, n, err = core.MeasureSpeed(context.Background(), c.Outbound, 10*time.Second, c.Fragment)
 		}
 		fyne.Do(func() {
-			a.setBusy(false)
+			a.end()
 			if err != nil {
-				a.setStatus("Speed test failed: " + err.Error())
+				log.Printf("[speed] %v", err)
+				a.setStatus("The speed test failed. " + title + " may be down.")
 				return
 			}
-			a.setStatus(fmt.Sprintf("Speed: %.1f Mbps (%.1f MB downloaded) — %s",
-				mbps, float64(n)/(1<<20), c.Name))
+			log.Printf("[speed] %.1f Mbps, %d bytes", mbps, n)
+			a.setStatus(fmt.Sprintf("%s: %.1f Mbps download", title, mbps))
 		})
 	}()
 }
 
-// onConnectToggle connects/disconnects. Connecting starts the tunnel and then
-// brings up system-wide TUN routing, so ALL OS traffic goes through the selected
-// server. This needs root (creating a TUN device + editing the route table).
-func (a *App) onConnectToggle() {
+func (a *App) disconnect() {
+	a.restoreProxy()
+	_ = tun.Stop() // restore routing before the proxy dies
+	a.tunnel.Close()
+	a.tunnel = nil
+	a.connected = -1
+	close(a.stopClock)
+	a.refresh()
+}
+
+// switchTo connects to a server from its button in the list, leaving the current
+// one first.
+func (a *App) switchTo(target int) {
+	if a.task != "" {
+		return
+	}
 	if a.tunnel != nil {
-		a.setStatus("Disconnected.")
-		a.restoreProxy() // replaces the status if it fails
-		_ = tun.Stop()   // restore routing before the proxy dies
-		a.tunnel.Close()
-		a.tunnel = nil
-		a.connected = -1
-		a.connBtn.SetOn(false)
-		a.list.Refresh()
+		a.disconnect()
+	}
+	a.retries = 0 // the user chose this one
+	a.dial(target)
+}
+
+// probeServer checks that a server really passes traffic; replaced in tests.
+var probeServer = func(c model.Config) model.ProbeResult {
+	return core.ProbeDelay(context.Background(), c.Outbound, 10*time.Second, c.Fragment)
+}
+
+// Replaced in tests.
+var (
+	testAll     = tester.TestAll
+	filterAlive = tester.FilterAlive
+)
+
+// connectedTo records a tunnel that is up, then checks the server answers: a
+// local proxy starts fine even when the server behind it is dead. If the app
+// chose the server, it moves on to the next one by itself.
+func (a *App) connectedTo(target int, c model.Config, t *core.Tunnel) {
+	_, title, _ := describe(c)
+	a.tunnel, a.connected, a.selected = t, target, -1
+	a.connName, a.since = shorten(title, 20), time.Now()
+	stop := make(chan struct{})
+	a.stopClock = stop
+	go func() {
+		tick := time.NewTicker(time.Second)
+		defer tick.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-tick.C:
+				fyne.Do(a.updateClock)
+			}
+		}
+	}()
+	a.end()
+	if c.IsServerless() {
+		a.setStatus("Opening blocked sites directly.")
 		return
 	}
-	if a.busy {
-		return // a connect attempt or test is already in flight
-	}
-	if a.selected < 0 {
-		a.setStatus("Select a config first, then press M to connect.")
+	a.setStatus("Checking the connection…")
+	auto := a.retries > 0
+	go func() {
+		r := probeServer(c)
+		if r.Verdict != model.VerdictOK && !auto {
+			r = probeServer(c) // one failure can be noise; be sure before warning
+		}
+		fyne.Do(func() {
+			if a.tunnel != t {
+				return // already disconnected or switched
+			}
+			if gi := indexOfLink(a.all, c.Link); gi >= 0 && a.task == "" {
+				a.all[gi].PingMs, a.all[gi].LastVerdict = r.PingMs, r.Verdict
+				a.rebuildView()
+			}
+			if r.Verdict == model.VerdictOK {
+				a.retries = 0
+				a.setStatus(fmt.Sprintf("Working, %d ms", r.PingMs))
+				return
+			}
+			if a.retries > 0 && a.task == "" {
+				if next := a.fastest(); next >= 0 {
+					a.retries--
+					a.disconnect()
+					a.dial(next)
+					return
+				}
+			}
+			a.setStatus("This server isn't answering. Switch to another one.")
+		})
+	}()
+}
+
+// connectFailed reports a connection that could not be set up at all.
+func (a *App) connectFailed(err error) {
+	log.Printf("[connect] failed: %v", err)
+	a.end()
+	a.setStatus("Couldn't connect.")
+	dialog.ShowInformation("Couldn't connect", shorten(err.Error(), 300), a.win)
+}
+
+// connect starts the tunnel to a server and routes the system through it: with
+// the system proxy on macOS, otherwise with a TUN device, which needs root.
+func (a *App) connect(target int) {
+	if a.tunnel != nil || a.task != "" {
 		return
 	}
-	target := a.selected
 	c := a.all[target]
 	if a.sys != nil {
 		a.connectSystemProxy(target, c)
@@ -792,20 +765,17 @@ func (a *App) onConnectToggle() {
 		return
 	}
 	if !tun.Elevated() {
-		a.setStatus("System-wide connect needs admin rights — run as root/Administrator.")
+		a.connectFailed(errors.New("Connecting needs admin rights. Run MahsaNG as root or Administrator."))
 		return
 	}
-	a.setBusy(true)
-	a.setStatus("Connecting…")
+	a.begin("Connecting", nil)
+	a.setStatus("")
 	go func() {
 		log.Printf("[connect] starting tunnel for %q (protocol=%s fragment=%v)", c.Name, c.Protocol, c.Fragment)
 		t, err := core.StartTunnel(c.Outbound, socksPort, c.Fragment)
 		if err != nil {
 			log.Printf("[connect] StartTunnel failed: %v", err)
-			fyne.Do(func() {
-				a.setBusy(false)
-				a.setStatus("Connect failed: " + err.Error())
-			})
+			fyne.Do(func() { a.connectFailed(err) })
 			return
 		}
 		// Resolve the server's IP(s) (before TUN takes over DNS) to exclude
@@ -824,20 +794,12 @@ func (a *App) onConnectToggle() {
 		if err := tun.Start(fmt.Sprintf("127.0.0.1:%d", t.SocksPort), ips); err != nil {
 			log.Printf("[connect] tun.Start failed: %v", err)
 			t.Close() // roll back; connect is all-or-nothing (whole system)
-			fyne.Do(func() {
-				a.setBusy(false)
-				a.setStatus("Connect failed (TUN routing): " + err.Error())
-			})
+			fyne.Do(func() { a.connectFailed(err) })
 			return
 		}
 		log.Printf("[connect] tunnel up and TUN routing configured for %q", c.Name)
 		fyne.Do(func() {
-			a.tunnel = t
-			a.connected = target
-			a.connBtn.SetOn(true)
-			a.list.Refresh()
-			a.setBusy(false)
-			a.setStatus(fmt.Sprintf("Connected (system-wide) via %s.", c.Name))
+			a.connectedTo(target, c, t)
 		})
 	}()
 }
@@ -846,8 +808,8 @@ func (a *App) onConnectToggle() {
 // proxy at it. Our own connections to the server do not use the system proxy,
 // so nothing loops, and serverless configs work system-wide too.
 func (a *App) connectSystemProxy(target int, c model.Config) {
-	a.setBusy(true)
-	a.setStatus("Connecting…")
+	a.begin("Connecting", nil)
+	a.setStatus("")
 	go func() {
 		log.Printf("[connect] starting system-proxy tunnel for %q (protocol=%s fragment=%v)", c.Name, c.Protocol, c.Fragment)
 		var t *core.Tunnel
@@ -864,20 +826,12 @@ func (a *App) connectSystemProxy(target int, c model.Config) {
 		}
 		if err != nil {
 			log.Printf("[connect] failed: %v", err)
-			fyne.Do(func() {
-				a.setBusy(false)
-				a.setStatus("Connect failed: " + err.Error())
-			})
+			fyne.Do(func() { a.connectFailed(err) })
 			return
 		}
 		log.Printf("[connect] system proxy active for %q", c.Name)
 		fyne.Do(func() {
-			a.tunnel = t
-			a.connected = target
-			a.connBtn.SetOn(true)
-			a.list.Refresh()
-			a.setBusy(false)
-			a.setStatus(fmt.Sprintf("Connected via %s (macOS system proxy).", c.Name))
+			a.connectedTo(target, c, t)
 		})
 	}()
 }
@@ -913,17 +867,14 @@ func (a *App) connectServerless(target int, c model.Config) {
 	}
 	useTUN := iface != ""
 
-	a.setBusy(true)
-	a.setStatus("Connecting (serverless)…")
+	a.begin("Connecting", nil)
+	a.setStatus("")
 	go func() {
 		log.Printf("[connect] starting serverless tunnel for %q (tun=%v iface=%q)", c.Name, useTUN, iface)
 		t, err := core.StartTunnelFull(c.RawConfig, socksPort, iface)
 		if err != nil {
 			log.Printf("[connect] StartTunnelFull failed: %v", err)
-			fyne.Do(func() {
-				a.setBusy(false)
-				a.setStatus("Connect failed: " + err.Error())
-			})
+			fyne.Do(func() { a.connectFailed(err) })
 			return
 		}
 		if useTUN {
@@ -932,39 +883,21 @@ func (a *App) connectServerless(target int, c model.Config) {
 			if err := tun.Start(fmt.Sprintf("127.0.0.1:%d", t.SocksPort), nil); err != nil {
 				log.Printf("[connect] tun.Start failed: %v", err)
 				t.Close()
-				fyne.Do(func() {
-					a.setBusy(false)
-					a.setStatus("Connect failed (TUN routing): " + err.Error())
-				})
+				fyne.Do(func() { a.connectFailed(err) })
 				return
 			}
 		}
 		fyne.Do(func() {
-			a.tunnel = t
-			a.connected = target
-			a.connBtn.SetOn(true)
-			a.list.Refresh()
-			a.setBusy(false)
-			if useTUN {
-				a.setStatus(fmt.Sprintf("Connected (system-wide, serverless) via %s.", c.Name))
-			} else {
-				a.setStatus(fmt.Sprintf("Serverless proxy up — set browser to SOCKS5 127.0.0.1:%d (or HTTP 127.0.0.1:%d). Run as root for system-wide.", t.SocksPort, t.HTTPPort))
+			a.connectedTo(target, c, t)
+			if !useTUN {
+				dialog.ShowInformation("Set up your browser", fmt.Sprintf(
+					"Set its proxy to SOCKS5 127.0.0.1:%d or HTTP 127.0.0.1:%d.\nRun MahsaNG as root to cover the whole system.", t.SocksPort, t.HTTPPort), a.win)
 			}
 		})
 	}()
 }
 
 // --- helpers ----------------------------------------------------------------
-
-func (a *App) rebuildView() {
-	a.view = a.view[:0]
-	for i := range a.all {
-		if a.filter == "" || a.all[i].Provider == a.filter {
-			a.view = append(a.view, i)
-		}
-	}
-	a.list.Refresh()
-}
 
 // indexOfLink returns the index of the config with the given link, or -1.
 // An empty link always returns -1.
@@ -982,13 +915,11 @@ func indexOfLink(configs []model.Config, link string) int {
 
 func (a *App) setStatus(s string) { a.status.SetText(s) }
 
-func (a *App) setBusy(b bool) { a.busy = b }
-
-// persist saves the current list best-effort; a failure only surfaces in the
-// status line and never blocks the action that triggered it.
+// persist saves the current list best-effort; a failure is only logged and never
+// blocks the action that triggered it.
 func (a *App) persist() {
 	if err := store.Save(a.all); err != nil {
-		a.setStatus("Warning: could not save configs: " + err.Error())
+		log.Printf("[store] could not save the list: %v", err)
 	}
 }
 

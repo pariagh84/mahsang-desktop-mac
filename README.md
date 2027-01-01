@@ -7,8 +7,10 @@ to its author. It is unofficial and not connected to the MahsaNG team.
 
 Changes from the original:
 
-- **It looks like the MahsaNG Android app.** The icon artwork, colours and layout come
-  from [GFW-knocker/MahsaNG](https://github.com/GFW-knocker/MahsaNG) (GPL-3.0).
+- **New window, one button.** Press **M**: the app finds free servers, tests them and
+  connects to the fastest. If that server turns out to be dead, it tries the next one.
+  The artwork, icon and orange **M** button come from the MahsaNG Android app,
+  [GFW-knocker/MahsaNG](https://github.com/GFW-knocker/MahsaNG) (GPL-3.0).
 - **Connect works without `sudo` on macOS.** It sets the system proxy instead of
   creating a TUN device. Your earlier proxy settings are put back on disconnect, on
   quit, or at the next launch after a crash. Apps that ignore the system proxy are not
@@ -41,24 +43,16 @@ external binaries), with system-wide routing via
 
 ## Features
 
-- **GET CONFIG** — pulls fresh configs from several public aggregators at once,
-  de-duplicates, keeps a weighted spread across sources, and skips configs that
-  failed a test in the last 24h (so you don't re-test known-bad servers)
-- **TEST** — real-latency HTTPS probe through each server with 16 concurrent
-  workers, stopping early once enough live servers are found. The probe pulls a
-  real payload (not just a tiny response), so servers that connect but get
-  throttled are caught. Failures are classified by cause —
-  *reset / timeout / throttled / blocked / bad cfg* — so you can see *why* a
-  server didn't work. **SORT** orders fastest-first.
-- **Speed test** (**⋮** menu) — download throughput check for a single server
-- **Prune** (**⋮** menu) — **Delete invalid configs** drops tested-failed servers;
-  **Delete all configs** clears the whole list (with a confirm)
-- **Filter** — the button beside **SORT** shows one config source at a time
-- **Connect** — one click starts a local SOCKS5/HTTP proxy *and* a TUN device
-  that routes all OS traffic through the server (apps that ignore proxy
-  settings included)
-- **Clipboard import** — paste a share link, a list, or a whole base64
-  subscription blob
+- **M button** — finds, tests and connects to the fastest server. Press it again to
+  disconnect, or while it is working to stop. If you selected a server, it uses that one.
+- **Find servers** — downloads several public lists, removes duplicates, skips servers
+  that failed a test in the last 24 hours, and tests the rest. The test loads a real
+  page, so servers that connect but then get cut off are caught. It stops once 10 work.
+- **Server list** — working servers first, fastest at the top, with country and signal
+  bars. Click one and press **Connect** or **Switch**.
+- **+** or Cmd+V — adds servers from the clipboard: a share link, a list of links, or a
+  base64 subscription
+- **⋮ menu** — speed test, show one source only, remove failed servers, delete all
 - Supported links: `vmess://`, `vless://`, `trojan://`, `ss://`
   (transports: tcp, ws, grpc, http/h2 — security: none, tls, reality)
 
@@ -83,12 +77,8 @@ and edits the routing table:
 
 ## Usage
 
-1. **GET CONFIG** (or paste your own subscription/links via the **+** button)
-2. **TEST**, then **SORT** — failed servers are labelled by reason
-   (reset / timeout / throttled / blocked); the status line shows a breakdown
-3. *(optional)* use the **⋮** menu to delete dead servers or clear the list
-4. Select a server and press the round **M** button. It turns orange while
-   connected. Press it again to restore normal routing.
+Press **M**. It turns orange when you are connected. Press it again to go back to your
+normal connection.
 
 ## Build from source
 
@@ -144,7 +134,7 @@ from sources  outbound    ping pool   latency/speed probe   route override
   use a public DNS while connected
 - Windows and macOS TUN routing is new and less battle-tested than Linux —
   issue reports welcome
-- Free public configs come and go; expect to re-run GET CONFIG / TEST
+- Free public configs come and go; expect to press **Find servers** again
 
 ## Credits
 

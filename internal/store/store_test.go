@@ -44,7 +44,8 @@ func TestDecodeMalformed(t *testing.T) {
 // dir returns empty (no error), then Save + Load round-trips.
 func TestSaveLoadFile(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", dir) // Linux/macOS
+	t.Setenv("XDG_CONFIG_HOME", dir) // Linux
+	t.Setenv("HOME", dir)            // macOS; otherwise this writes to the real list
 	t.Setenv("AppData", dir)         // Windows
 	t.Setenv("SUDO_USER", "")        // never divert to a sudo home in tests
 
