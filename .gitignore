@@ -1,0 +1,13 @@
+# Build output
+/mahsang
+/mahsang-cli
+/Benyamin_MohammadiNg
+bin/
+*.exe
+*.test
+*.out
+
+
+# OS
+.DS_Store
+*.dmg
