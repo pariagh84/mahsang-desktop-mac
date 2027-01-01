@@ -72,10 +72,13 @@ type App struct {
 
 	list    *widget.List
 	status  *widget.Label
-	connBtn *widget.Button
-	testBtn *widget.Button
+	connBtn *fab
+	testBtn *pressable
+	menuBtn *pressable
+	subBtn  *pressable
+	subText *canvas.Text
 
-	filter    string // "" = all providers (reserved; no UI filter currently)
+	filter    string // provider to show; "" = all
 	selected  int    // index into all, or -1
 	connected int    // index into all of the connected config, or -1
 
@@ -100,8 +103,9 @@ func New() *App {
 		connected: -1,
 		failed:    map[string]time.Time{},
 	}
+	a.fyneApp.Settings().SetTheme(newLook())
 	a.win = a.fyneApp.NewWindow("MahsaNG")
-	a.win.Resize(fyne.NewSize(560, 760))
+	a.win.Resize(fyne.NewSize(460, 780))
 	a.win.SetContent(a.buildContent())
 	a.win.SetOnClosed(func() {
 		if a.cancel != nil {
@@ -175,79 +179,131 @@ func (a *App) Run() { a.win.ShowAndRun() }
 // --- layout -----------------------------------------------------------------
 
 func (a *App) buildContent() fyne.CanvasObject {
-	title := canvas.NewText("MahsaNG", color.NRGBA{R: 0x2e, G: 0xb8, B: 0x72, A: 0xff})
+	bar := func(c color.Color, content fyne.CanvasObject) fyne.CanvasObject {
+		return container.NewStack(canvas.NewRectangle(c), content)
+	}
+
+	title := canvas.NewText("MahsaNG", color.White)
 	title.TextSize = 20
-	title.TextStyle = fyne.TextStyle{Bold: true}
-	addBtn := widget.NewButtonWithIcon("", theme.ContentAddIcon(), a.onAddClipboard)
+	title.TextStyle.Bold = true
+	a.menuBtn = newToolIcon(theme.MoreVerticalIcon(), a.showMenu)
+	tools := container.NewHBox(newToolIcon(theme.ContentAddIcon(), a.onAddClipboard), a.menuBtn)
+	toolbar := bar(colToolbar, container.NewBorder(nil, nil,
+		container.New(layout.NewCustomPaddedLayout(0, 0, 16, 0), container.NewCenter(title)), tools))
 
-	credit := canvas.NewText("powered by MATOK", color.Gray{Y: 0x99})
-	credit.TextSize = 12
-	ghURL, _ := url.Parse("https://github.com/matinbhdrn77")
-	tgURL, _ := url.Parse("https://t.me/mat_bh")
-	creditRow := container.NewHBox(credit,
-		widget.NewHyperlink("github.com/matinbhdrn77", ghURL),
-		widget.NewHyperlink("telegram:@mat_bh", tgURL))
-
-	top := container.NewVBox(
-		container.NewHBox(title, layout.NewSpacer(), addBtn),
-		creditRow,
-	)
+	channel := canvas.NewText("https://t.me/mahsa_net", colStripLink)
+	channel.TextSize = 13
+	note := canvas.NewText("Unofficial Mac port", colStripText)
+	note.TextSize = 12
+	strip := bar(colStrip, container.New(layout.NewCustomPaddedLayout(8, 8, 16, 16), container.NewHBox(
+		newPressable(channel, fyne.Size{}, 0, func() { a.openURL("https://t.me/mahsa_net") }), layout.NewSpacer(), note)))
 
 	a.list = widget.NewList(a.rowCount, a.rowTemplate, a.rowUpdate)
+	a.list.HideSeparators = true
 	a.list.OnSelected = func(id widget.ListItemID) {
 		if id >= 0 && id < len(a.view) {
 			a.selected = a.view[id]
+			a.list.Refresh()
 		}
 	}
-	a.list.OnUnselected = func(widget.ListItemID) { a.selected = -1 }
+	a.list.OnUnselected = func(widget.ListItemID) { a.selected = -1; a.list.Refresh() }
 
-	getBtn := widget.NewButton("GET CONFIG", a.onGetConfig)
-	a.testBtn = widget.NewButton("TEST ALL", a.onTest)
-	sortBtn := widget.NewButton("SORT", a.onSort)
-	delBtn := widget.NewButton("Delete Invalid", a.onDeleteInvalid)
-	delAllBtn := widget.NewButton("Delete All", a.onDeleteAll)
-	buttons := container.NewGridWithColumns(5, getBtn, a.testBtn, sortBtn, delBtn, delAllBtn)
+	getBtn, _ := newTint("GET CONFIG", 0xF1F1FF, 0x1565C0, a.onGetConfig)
+	a.testBtn, _ = newTint("TEST", 0xFFF1F1, 0xC11E1E, a.onTest)
+	sortBtn, _ := newTint("SORT", 0xF1FFF1, 0x2F6D06, a.onSort)
+	a.subBtn, a.subText = newTint("All", 0xE1E1F1, 0x6C22A6, a.showFilter)
+	toolbox := bar(colToolbox, container.New(layout.NewCustomPaddedLayout(7, 7, 8, 8),
+		container.NewBorder(nil, nil, container.NewHBox(
+			container.New(layout.NewGridWrapLayout(fyne.NewSize(112, 36)), getBtn), a.testBtn, sortBtn), nil, a.subBtn)))
 
-	a.connBtn = widget.NewButton("Connect", a.onConnectToggle)
-	a.connBtn.Importance = widget.HighImportance
-	speedBtn := widget.NewButton("Speed Test", a.onSpeedTest)
-	actionRow := container.NewGridWithColumns(2, a.connBtn, speedBtn)
-	a.status = widget.NewLabel("Ready. Press GET CONFIG.")
+	a.connBtn = newFab(a.onConnectToggle)
+	a.status = widget.NewLabel("Not connected. Press GET CONFIG to start.")
 	// Wrap long status text (e.g. the TEST result breakdown) instead of letting
 	// it dictate a wider minimum size, which would grow the window.
 	a.status.Wrapping = fyne.TextWrapWord
-	bottom := container.NewVBox(buttons, actionRow, a.status)
+	statusText := container.NewThemeOverride(container.NewVBox(layout.NewSpacer(), a.status, layout.NewSpacer()), onDark{newLook()})
+	statusBar := bar(colToolbar, container.New(layout.NewCustomPaddedLayout(8, 8, 8, 16),
+		container.NewBorder(nil, nil, nil, container.NewCenter(a.connBtn), statusText)))
 
-	return container.NewBorder(top, bottom, nil, nil, a.list)
+	flush := layout.NewCustomPaddedVBoxLayout(0)
+	return container.New(layout.NewCustomPaddedLayout(-4, -4, -4, -4), container.NewBorder(
+		container.New(flush, toolbar, strip), container.New(flush, toolbox, statusBar), nil, nil, a.list))
+}
+
+func (a *App) openURL(raw string) {
+	if u, err := url.Parse(raw); err == nil {
+		_ = a.fyneApp.OpenURL(u)
+	}
+}
+
+// popUp opens a menu just below or above the button that owns it.
+func (a *App) popUp(m *fyne.Menu, from *pressable, above bool) {
+	menu := widget.NewPopUpMenu(m, a.win.Canvas())
+	pos := fyne.CurrentApp().Driver().AbsolutePositionForObject(from)
+	pos.X = min(pos.X, a.win.Canvas().Size().Width-menu.MinSize().Width-4)
+	if above {
+		pos.Y -= menu.MinSize().Height
+	} else {
+		pos.Y += from.Size().Height
+	}
+	menu.ShowAtPosition(pos)
+}
+
+func (a *App) showMenu() {
+	a.popUp(fyne.NewMenu("",
+		fyne.NewMenuItem("Import config from clipboard", a.onAddClipboard),
+		fyne.NewMenuItem("Speed test selected", a.onSpeedTest),
+		fyne.NewMenuItemSeparator(),
+		fyne.NewMenuItem("Delete invalid configs", a.onDeleteInvalid),
+		fyne.NewMenuItem("Delete all configs", a.onDeleteAll),
+		fyne.NewMenuItemSeparator(),
+		fyne.NewMenuItem("About", a.showAbout),
+	), a.menuBtn, false)
+}
+
+// showFilter lists the sources present, like the original's subscription filter.
+func (a *App) showFilter() {
+	set := func(name string) func() {
+		return func() {
+			a.filter = name
+			a.subText.Text = name
+			if name == "" {
+				a.subText.Text = "All"
+			}
+			a.subText.Refresh()
+			a.list.UnselectAll()
+			a.rebuildView()
+		}
+	}
+	items := []*fyne.MenuItem{fyne.NewMenuItem("All", set(""))}
+	seen := map[string]bool{"": true}
+	for _, c := range a.all {
+		if !seen[c.Provider] {
+			seen[c.Provider] = true
+			items = append(items, fyne.NewMenuItem(c.Provider, set(c.Provider)))
+		}
+	}
+	a.popUp(fyne.NewMenu("", items...), a.subBtn, true)
+}
+
+func (a *App) showAbout() {
+	link := func(text, raw string) fyne.CanvasObject {
+		u, _ := url.Parse(raw)
+		return widget.NewHyperlink(text, u)
+	}
+	dialog.ShowCustom("About", "Close", container.NewVBox(
+		widget.NewLabel("Unofficial Mac version of MahsaNG.\nIt does not include Mahsa's own servers."),
+		link("Artwork and design: MahsaNG", "https://github.com/GFW-knocker/MahsaNG"),
+		link("Desktop port: MATOK", "https://github.com/bhdrnmatin/MahsaNG_Desktop"),
+		link("MATOK on Telegram: @mat_bh", "https://t.me/mat_bh"),
+	), a.win)
 }
 
 // --- list rows --------------------------------------------------------------
 
 func (a *App) rowCount() int { return len(a.view) }
 
-func (a *App) rowTemplate() fyne.CanvasObject {
-	name := widget.NewLabel("")
-	name.Truncation = fyne.TextTruncateEllipsis
-	nameWrap := container.NewGridWrap(fyne.NewSize(230, 32), name)
-
-	prov := canvas.NewText("", color.NRGBA{R: 0x3b, G: 0x82, B: 0xf6, A: 0xff}) // blue
-	prov.TextSize = 12
-	proto := canvas.NewText("", color.NRGBA{R: 0xf5, G: 0x9e, B: 0x0b, A: 0xff}) // orange
-	proto.TextSize = 12
-	ping := canvas.NewText("", color.Gray{Y: 0x99})
-	ping.TextSize = 13
-	ping.TextStyle = fyne.TextStyle{Bold: true}
-
-	// Content child order: [0]=nameWrap [1]=spacer [2]=prov [3]=proto [4]=ping
-	content := container.NewHBox(nameWrap, layout.NewSpacer(), prov, proto, ping)
-
-	// A vertical bar on the left, green for the connected config (the Border
-	// left slot stretches it to full row height). NewBorder(nil,nil,left,nil,
-	// content) => Objects = [content, bar].
-	bar := canvas.NewRectangle(color.Transparent)
-	bar.SetMinSize(fyne.NewSize(5, 1))
-	return container.NewBorder(nil, nil, bar, nil, content)
-}
+func (a *App) rowTemplate() fyne.CanvasObject { return newConfigRow() }
 
 func (a *App) rowUpdate(id widget.ListItemID, obj fyne.CanvasObject) {
 	if id < 0 || id >= len(a.view) {
@@ -259,34 +315,27 @@ func (a *App) rowUpdate(id widget.ListItemID, obj fyne.CanvasObject) {
 	}
 	c := a.all[gi]
 
-	row := obj.(*fyne.Container)
-	content := row.Objects[0].(*fyne.Container)
-	bar := row.Objects[1].(*canvas.Rectangle)
-
-	nameWrap := content.Objects[0].(*fyne.Container)
-	nameWrap.Objects[0].(*widget.Label).SetText(c.Name)
-
-	prov := content.Objects[2].(*canvas.Text)
-	prov.Text = c.Provider
-	prov.Refresh()
-
-	proto := content.Objects[3].(*canvas.Text)
-	proto.Text = c.Protocol
+	row := obj.(*configRow)
+	row.name.SetText(c.Name)
+	row.prov.Text = c.Provider
+	row.typ.Text = c.Protocol
 	if c.Fragment {
-		proto.Text += " ✂" // server needs TLS-ClientHello fragmentation
+		row.typ.Text += " ✂" // server needs TLS-ClientHello fragmentation
 	}
-	proto.Refresh()
-
-	ping := content.Objects[4].(*canvas.Text)
-	ping.Text, ping.Color = pingLabel(c.PingMs, c.LastVerdict)
-	ping.Refresh()
-
-	if gi == a.connected {
-		bar.FillColor = color.NRGBA{R: 0x22, G: 0xc5, B: 0x5e, A: 0xff} // green
-	} else {
-		bar.FillColor = color.Transparent
+	row.sub.Text = transportClass(c.Outbound)
+	if c.IsServerless() {
+		row.sub.Text = "no server needed"
 	}
-	bar.Refresh()
+	row.ping.Text, row.ping.Color = pingLabel(c.PingMs, c.LastVerdict)
+	switch gi {
+	case a.connected:
+		row.bar.FillColor = colPing
+	case a.selected:
+		row.bar.FillColor = theme.Color(theme.ColorNamePrimary)
+	default:
+		row.bar.FillColor = color.Transparent
+	}
+	row.Refresh()
 }
 
 func pingLabel(ms int64, v model.Verdict) (string, color.Color) {
@@ -294,11 +343,11 @@ func pingLabel(ms int64, v model.Verdict) (string, color.Color) {
 	case ms == model.PingUntested:
 		return "—", color.Gray{Y: 0x88}
 	case ms == model.PingAvailable: // serverless: not probed, always available
-		return "available", color.NRGBA{R: 0x22, G: 0xc5, B: 0x5e, A: 0xff} // green
+		return "available", colPing
 	case ms < 0: // PingFailed: show *why* it failed, not a useless -1ms
 		return verdictLabel(v)
 	case ms < 800:
-		return fmt.Sprintf("%dms", ms), color.NRGBA{R: 0x22, G: 0xc5, B: 0x5e, A: 0xff} // green
+		return fmt.Sprintf("%dms", ms), colPing
 	case ms < 2000:
 		return fmt.Sprintf("%dms", ms), color.NRGBA{R: 0xf5, G: 0x9e, B: 0x0b, A: 0xff} // orange
 	default:
@@ -417,7 +466,7 @@ func (a *App) onGetConfig() {
 				if skipped > 0 {
 					skipNote = fmt.Sprintf(" (skipped %d recently-failed)", skipped)
 				}
-				a.setStatus(fmt.Sprintf("Added %d new, %d total%s. Press TEST ALL.", added, len(a.all), skipNote))
+				a.setStatus(fmt.Sprintf("Added %d new, %d total%s. Press TEST.", added, len(a.all), skipNote))
 			}
 		})
 	}()
@@ -612,7 +661,7 @@ func (a *App) onDeleteInvalid() {
 	a.rebuildView() // resync a.view to the new a.all BEFORE any refresh
 	a.list.UnselectAll()
 	if removed == 0 {
-		a.setStatus("No invalid configs to remove (run TEST ALL first).")
+		a.setStatus("No invalid configs to remove (run TEST first).")
 	} else {
 		a.persist()
 		a.setStatus(fmt.Sprintf("Removed %d invalid config(s).", removed))
@@ -718,7 +767,7 @@ func (a *App) onConnectToggle() {
 		a.tunnel.Close()
 		a.tunnel = nil
 		a.connected = -1
-		a.connBtn.SetText("Connect")
+		a.connBtn.SetOn(false)
 		a.list.Refresh()
 		return
 	}
@@ -726,7 +775,7 @@ func (a *App) onConnectToggle() {
 		return // a connect attempt or test is already in flight
 	}
 	if a.selected < 0 {
-		a.setStatus("Select a config first, then Connect.")
+		a.setStatus("Select a config first, then press M to connect.")
 		return
 	}
 	target := a.selected
@@ -785,7 +834,7 @@ func (a *App) onConnectToggle() {
 		fyne.Do(func() {
 			a.tunnel = t
 			a.connected = target
-			a.connBtn.SetText("Disconnect")
+			a.connBtn.SetOn(true)
 			a.list.Refresh()
 			a.setBusy(false)
 			a.setStatus(fmt.Sprintf("Connected (system-wide) via %s.", c.Name))
@@ -825,7 +874,7 @@ func (a *App) connectSystemProxy(target int, c model.Config) {
 		fyne.Do(func() {
 			a.tunnel = t
 			a.connected = target
-			a.connBtn.SetText("Disconnect")
+			a.connBtn.SetOn(true)
 			a.list.Refresh()
 			a.setBusy(false)
 			a.setStatus(fmt.Sprintf("Connected via %s (macOS system proxy).", c.Name))
@@ -893,7 +942,7 @@ func (a *App) connectServerless(target int, c model.Config) {
 		fyne.Do(func() {
 			a.tunnel = t
 			a.connected = target
-			a.connBtn.SetText("Disconnect")
+			a.connBtn.SetOn(true)
 			a.list.Refresh()
 			a.setBusy(false)
 			if useTUN {

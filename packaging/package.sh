@@ -10,13 +10,14 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$STAGE/icon.iconset"
 (cd "$SRC" && MACOSX_DEPLOYMENT_TARGET=13.0 CGO_ENABLED=1 GOARCH=arm64 GOTOOLCHAIN=go1.27.5 \
   go build -trimpath -ldflags="-s -w" -o "$APP/Contents/MacOS/mahsang" ./cmd/mahsang)
 
-xcrun swift "$HERE/icon.swift" "$STAGE/icon.png"
+xcrun swift "$HERE/icon.swift" "$HERE/icon-artwork.png" "$STAGE/icon.png"
 for s in 16 32 128 256 512; do
   sips -z $s $s "$STAGE/icon.png" --out "$STAGE/icon.iconset/icon_${s}x${s}.png" >/dev/null
   sips -z $((s*2)) $((s*2)) "$STAGE/icon.png" --out "$STAGE/icon.iconset/icon_${s}x${s}@2x.png" >/dev/null
 done
 iconutil -c icns "$STAGE/icon.iconset" -o "$APP/Contents/Resources/AppIcon.icns"
 cp "$SRC/LICENSE" "$APP/Contents/Resources/LICENSE.txt"
+cp "$SRC/LICENSE-MahsaNG_Desktop.txt" "$APP/Contents/Resources/"
 
 cat > "$APP/Contents/Info.plist" <<'P'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -29,7 +30,7 @@ cat > "$APP/Contents/Info.plist" <<'P'
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>0.2.1</string>
-<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleVersion</key><string>2</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
 <key>NSHighResolutionCapable</key><true/>

@@ -7,6 +7,8 @@ to its author. It is unofficial and not connected to the MahsaNG team.
 
 Changes from the original:
 
+- **It looks like the MahsaNG Android app.** The icon artwork, colours and layout come
+  from [GFW-knocker/MahsaNG](https://github.com/GFW-knocker/MahsaNG) (GPL-3.0).
 - **Connect works without `sudo` on macOS.** It sets the system proxy instead of
   creating a TUN device. Your earlier proxy settings are put back on disconnect, on
   quit, or at the next launch after a crash. Apps that ignore the system proxy are not
@@ -17,6 +19,11 @@ Changes from the original:
       bash packaging/package.sh . /tmp/build MahsaNG-Desktop.dmg
 
   Needs Go and the Xcode command line tools. `/tmp/build` can be any existing folder.
+
+## License
+
+GPL-3.0 (see `LICENSE`), because of the MahsaNG artwork and design. The MahsaNG_Desktop
+code it is built on is MIT (see `LICENSE-MahsaNG_Desktop.txt`).
 
 The original README follows, adjusted for these changes.
 
@@ -37,15 +44,16 @@ external binaries), with system-wide routing via
 - **GET CONFIG** — pulls fresh configs from several public aggregators at once,
   de-duplicates, keeps a weighted spread across sources, and skips configs that
   failed a test in the last 24h (so you don't re-test known-bad servers)
-- **TEST ALL** — real-latency HTTPS probe through each server with 16 concurrent
+- **TEST** — real-latency HTTPS probe through each server with 16 concurrent
   workers, stopping early once enough live servers are found. The probe pulls a
   real payload (not just a tiny response), so servers that connect but get
   throttled are caught. Failures are classified by cause —
   *reset / timeout / throttled / blocked / bad cfg* — so you can see *why* a
   server didn't work. **SORT** orders fastest-first.
-- **Speed Test** — download throughput check for a single server
-- **Prune** — **Delete Invalid** drops tested-failed servers; **Delete All**
-  clears the whole list (with a confirm)
+- **Speed test** (**⋮** menu) — download throughput check for a single server
+- **Prune** (**⋮** menu) — **Delete invalid configs** drops tested-failed servers;
+  **Delete all configs** clears the whole list (with a confirm)
+- **Filter** — the button beside **SORT** shows one config source at a time
 - **Connect** — one click starts a local SOCKS5/HTTP proxy *and* a TUN device
   that routes all OS traffic through the server (apps that ignore proxy
   settings included)
@@ -76,12 +84,11 @@ and edits the routing table:
 ## Usage
 
 1. **GET CONFIG** (or paste your own subscription/links via the **+** button)
-2. **TEST ALL**, then **SORT** — failed servers are labelled by reason
+2. **TEST**, then **SORT** — failed servers are labelled by reason
    (reset / timeout / throttled / blocked); the status line shows a breakdown
-3. *(optional)* **Delete Invalid** to prune dead servers, or **Delete All** to
-   clear the list
-4. Select a server and press **Connect** — the whole system now routes
-   through it. Press **Disconnect** to restore normal routing.
+3. *(optional)* use the **⋮** menu to delete dead servers or clear the list
+4. Select a server and press the round **M** button. It turns orange while
+   connected. Press it again to restore normal routing.
 
 ## Build from source
 
@@ -137,7 +144,7 @@ from sources  outbound    ping pool   latency/speed probe   route override
   use a public DNS while connected
 - Windows and macOS TUN routing is new and less battle-tested than Linux —
   issue reports welcome
-- Free public configs come and go; expect to re-run GET CONFIG / TEST ALL
+- Free public configs come and go; expect to re-run GET CONFIG / TEST
 
 ## Credits
 

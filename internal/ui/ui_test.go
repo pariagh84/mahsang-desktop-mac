@@ -3,13 +3,14 @@ package ui
 import (
 	"fmt"
 	"image/color"
+	"image/png"
 	"net"
 	"os"
 	"testing"
 	"time"
 
 	fyne "fyne.io/fyne/v2"
-	"fyne.io/fyne/v2/canvas"
+	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/widget"
 
 	"mahsang/internal/model"
@@ -77,17 +78,15 @@ func TestFailedSkipExpiry(t *testing.T) {
 // config. Runs headlessly: it never calls New()/app.New(), so no window or GL
 // context is created.
 func TestRowUpdateConnectedMarker(t *testing.T) {
-	a := &App{connected: -1}
+	a := &App{connected: -1, selected: -1}
 	a.all = []model.Config{
 		{Name: "alpha", Provider: "P1", Protocol: "VLESS", Link: "l0", PingMs: 123},
 		{Name: "beta", Provider: "P2", Protocol: "VMESS", Link: "l1", PingMs: -1},
 	}
 	a.view = []int{0, 1}
 
-	row := a.rowTemplate().(*fyne.Container)
-	bar := row.Objects[1].(*canvas.Rectangle)
-	content := row.Objects[0].(*fyne.Container)
-	name := content.Objects[0].(*fyne.Container).Objects[0].(*widget.Label)
+	row := a.rowTemplate().(*configRow)
+	bar, name := row.bar, row.name
 
 	// Row 0, nothing connected -> transparent bar, name populated.
 	a.rowUpdate(0, row)
@@ -174,4 +173,40 @@ func TestIndexOfLink(t *testing.T) {
 	if got := indexOfLink(cfgs, ""); got != -1 {
 		t.Fatalf("indexOfLink(\"\") = %d, want -1", got)
 	}
+}
+
+// TestWindow builds the real window content, runs the filter and, when
+// MAHSANG_SHOT names a file, saves pictures of it.
+func TestWindow(t *testing.T) {
+	fa := test.NewApp()
+	fa.Settings().SetTheme(newLook())
+	a := &App{fyneApp: fa, connected: 1, selected: 2, win: fa.NewWindow("MahsaNG")}
+	defer a.win.Close()
+	a.win.SetContent(a.buildContent())
+	a.win.Resize(fyne.NewSize(460, 780))
+	for i, name := range []string{"🇩🇪 Germany | Reality", "🇳🇱 Amsterdam Relay", "سرور فرانسه", "A very long server name that has to be cut off somewhere", "🇫🇮 Helsinki"} {
+		a.all = append(a.all, model.Config{Name: name, Link: name, Provider: []string{"Epodonios", "BarryFar"}[i%2],
+			Protocol: []string{"VLESS", "VMESS", "TROJAN"}[i%3], PingMs: []int64{142, 388, 1260, model.PingFailed, model.PingUntested}[i], LastVerdict: model.VerdictReset})
+	}
+	a.rebuildView()
+	a.connBtn.SetOn(true)
+	a.setStatus("Connected via Amsterdam Relay (macOS system proxy).")
+	if out := os.Getenv("MAHSANG_SHOT"); out != "" {
+		f, err := os.Create(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := png.Encode(f, a.win.Canvas().Capture()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.filter = "BarryFar"
+	a.rebuildView()
+	if len(a.view) != 2 {
+		t.Errorf("filtered view has %d rows, want 2", len(a.view))
+	}
+	a.showMenu()
+	a.showFilter()
+	a.showAbout()
 }
