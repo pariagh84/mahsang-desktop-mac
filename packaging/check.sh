@@ -28,7 +28,7 @@ if [ "$2" = linux ]; then
   sudo -E env HOME=/root timeout 6 "$ID" $FILE || no "runs twice"
   own=$(curl -s -m 20 https://api.ipify.org)
   win=$(xdotool search --name MahsaNG | tail -1); eval "$(xdotool getwindowgeometry --shell "$win")"
-  xdotool mousemove $((X + WIDTH/2)) $((Y + 90)) click 1; sleep 6; import -window root pictures/busy.png
+  xdotool mousemove $((X + 110)) $((Y + 92)) click 1; sleep 6; import -window root pictures/busy.png
   ip=""; for _ in $(seq 40); do sleep 4; ip route get 1.1.1.1 | grep -q vpnapp && ip=$(curl -s -m 15 https://api.ipify.org) && [ -n "$ip" ] && [ "$ip" != "$own" ] && break; done
   import -window root pictures/on.png
   [ -n "$ip" ] && [ "$ip" != "$own" ] && echo "ok: every program has another address (${ip##*.})" || { no "did not connect"; tail -30 pictures/log.txt; }

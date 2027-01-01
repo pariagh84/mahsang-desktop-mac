@@ -112,6 +112,7 @@ func New() *App {
 		failed:    map[string]time.Time{},
 	}
 	a.fyneApp.Settings().SetTheme(newLook())
+	setIcon(a.fyneApp)
 	a.win = a.fyneApp.NewWindow("MahsaNG")
 	a.win.Resize(fyne.NewSize(480, 800))
 	a.dial = a.connect
